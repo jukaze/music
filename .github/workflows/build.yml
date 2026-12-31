@@ -1,4 +1,4 @@
-name: Build APK, Release & GitHub Pages
+name: Build APK, Release, Pages & Wiki
 
 on:
   push:
@@ -191,3 +191,55 @@ jobs:
       - name: Publicar no GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  publish-wiki:
+    name: Publicar páginas na Wiki do GitHub
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: "wiki"
+      cancel-in-progress: true
+
+    steps:
+      - name: Clonar repositório
+        uses: actions/checkout@v4
+
+      - name: Sincronizar pasta wiki/ com a Wiki do repositório
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ ! -d wiki ]; then
+            echo "::warning::Diretório wiki/ não encontrado; publicação ignorada."
+            exit 0
+          fi
+
+          WIKI_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPO}.wiki.git"
+          WIKI_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WIKI_DIR"' EXIT
+
+          if ! git clone "$WIKI_URL" "$WIKI_DIR" 2>/dev/null; then
+            echo "::warning::Não foi possível acessar ${GITHUB_REPO}.wiki.git. Habilite 'Wikis' em Settings → Features, crie a primeira página manualmente uma única vez na aba Wiki e execute o workflow novamente."
+            exit 0
+          fi
+
+          find "$WIKI_DIR" -mindepth 1 -maxdepth 1 ! -name '.git' -exec rm -rf {} +
+          cp -r wiki/. "$WIKI_DIR/"
+          if [ -f CHANGELOG.md ]; then
+            cp CHANGELOG.md "$WIKI_DIR/Changelog.md"
+          fi
+
+          cd "$WIKI_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nenhuma alteração na Wiki para publicar."
+            exit 0
+          fi
+
+          git commit -m "docs: atualizar Wiki automaticamente (${GITHUB_SHA::7})"
+          git push origin HEAD
+          echo "Wiki atualizada com sucesso em https://github.com/${GITHUB_REPO}/wiki"

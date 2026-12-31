@@ -36,6 +36,12 @@ Outros comandos úteis:
 
 A página web é um único arquivo `index.html` escrito em HTML, CSS e JavaScript puros (sem React ou frameworks externos), publicado automaticamente pelo workflow `.github/workflows/build.yml` no GitHub Pages com apenas `index.html` e `.nojekyll`. Ela busca automaticamente o APK mais recente, o `.zip` da release atual e o link do repositório no GitHub.
 
+## Wiki
+
+A documentação completa fica na pasta [`wiki/`](./wiki/) e é publicada automaticamente na aba **Wiki** do repositório pelo job `publish-wiki` em `.github/workflows/build.yml` (incluindo o `CHANGELOG.md` como `Changelog.md`).
+
+Para ativar na primeira vez, habilite **Wikis** em *Settings → Features* no GitHub e salve a primeira página uma única vez na aba Wiki.
+
 ## Licença
 
 Este projeto é disponibilizado em **domínio público** sob os termos da licença [Unlicense](./LICENSE).
