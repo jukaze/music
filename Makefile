@@ -51,7 +51,7 @@ JAVA_HOME_AUTO     = $(shell if [ -x "$(JDK_DIR)/bin/javac" ]; then echo "$(JDK_
 
 help:
 	@echo "Músicas v$(VERSION_NAME) (Diretório plano / sem Gradle)"
-	@grep -E '^[a-zA-Z_-]+:$$' $(MAKEFILE_LIST) | awk -F: '{printf "  %s\n", $$1}'
+	@grep -E '^[a-zA-Z_-]+:' $(MAKEFILE_LIST) | awk -F: '!seen[$$1]++ {printf "  %s\n", $$1}'
 
 init-dirs:
 	@mkdir -p "$(BUILD_DIR)" "$(TMP_BASE)" "$(FAKE_HOME)/.android" "$(ANDROID_HOME)" "$(ANDROID_USER_HOME)" "$(OUT_DIR)"
