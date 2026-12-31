@@ -7,6 +7,7 @@ Player de música nativo para Android em Java puro (`android.*`), sem Gradle, se
 - Motor de áudio nativo com `MediaExtractor` + `MediaCodec` + `AudioTrack` (`WRITE_NON_BLOCKING`)
 - Recuperação silenciosa em erros de reprodução (até 3 tentativas a partir do ponto da falha)
 - Gerenciamento completo de `AudioFocus` e pausa automática ao desconectar fones/Bluetooth
+- Página **Álbuns** em grade de 3 colunas abaixo de **Todas as músicas**, com visualização dedicada do álbum (capa ampliada, controles e faixas)
 - Playlists no formato `.m3u` (criação, edição, importação/exportação via SAF e listagem em **Reprodução** no painel lateral)
 - Interface customizada do zero no tema **Monokai Pro** (Automático, Claro ou Escuro + 6 cores de destaque)
 - Menu hambúrguer no celular e barra lateral fixa em telas grandes (`>= 600dp`), com **Configurações** sempre na última posição

@@ -4,7 +4,7 @@ Bem-vindo à Wiki do **Músicas**, um reprodutor de áudio nativo para Android e
 
 ## Visão geral
 
-- **Versão atual:** `4.3.2` (`versionCode: 40302`)
+- **Versão atual:** `4.4.0` (`versionCode: 40400`)
 - **Compatibilidade:** Android 8.0 (API 26) até Android 15 (API 35)
 - **Motor de áudio:** `MediaExtractor` + `MediaCodec` + `AudioTrack` (`WRITE_NON_BLOCKING`)
 - **Segundo plano:** `PlaybackService` em primeiro plano (`mediaPlayback`) + `MediaSession` + `PARTIAL_WAKE_LOCK`

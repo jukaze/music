@@ -36,7 +36,7 @@ A logo do aplicativo usa exclusivamente o fundo escuro `#19181A` com a nota musi
 - **Celulares:** menu hambúrguer acessível no topo da tela.
 - **Tablets e telas grandes (`>= 600dp` ou largura `>= 720dp`):** o menu se transforma automaticamente em uma **barra lateral fixa à esquerda**, sempre visível em qualquer página.
 - **Agrupamento de itens:**
-  - **Biblioteca:** Todas as músicas e Favoritas.
+  - **Biblioteca:** Todas as músicas, **Álbuns** (grade de 3 colunas agrupada por álbum, com página dedicada de capa ampliada, botões **Reproduzir**, **Aleatório** e **Adicionar à playlist**, e lista das faixas abaixo) e Favoritas.
   - **Reprodução:** Fila atual, playlists `.m3u` criadas/importadas, **Nova playlist** e **Importar .m3u**.
   - **Sistema:** Changelog (exibido dentro do app preservando títulos, listas e sub-itens).
   - **Rodapé:** botão **Configurações**, sempre na última posição.

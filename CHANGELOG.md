@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.4.0 - 2026-12-31 - 19:02: 4 mudanças (0 bugs corrigidos)
+
+- Nova página **Álbuns** abaixo de **Todas as músicas** no painel lateral e menu hambúrguer, com visualização em grade de 3 colunas
+- Agrupamento automático das músicas do mesmo álbum ordenado por número da faixa e título (com busca por álbum e `:artista`)
+- Página dedicada ao tocar em um álbum com capa ampliada animada no topo e botões **Reproduzir**, **Aleatório** e **Adicionar à playlist**
+- Lista completa das músicas do álbum abaixo dos controles, com reprodução direta e adição rápida a playlists
+
 ## 4.3.2 - 2026-12-31 - 18:50: 3 mudanças (0 bugs corrigidos)
 
 - Informações do arquivo de música (`codec`, contêiner, bitrate e tamanho) ocultas por padrão no player

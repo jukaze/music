@@ -82,6 +82,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -106,9 +107,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -144,6 +147,8 @@ public class MusicPlayer extends Activity {
     private static final int PAGE_CHANGELOG = 3;
     private static final int PAGE_SETTINGS = 4;
     private static final int PAGE_PLAYLIST = 5;
+    private static final int PAGE_ALBUMS = 6;
+    private static final int PAGE_ALBUM_DETAIL = 7;
 
     private static final int REQ_PERMISSION = 101;
     private static final int REQ_EXPORT_JSON = 102;
@@ -160,7 +165,7 @@ public class MusicPlayer extends Activity {
     private static final String ACTION_UPDATE_FG = "com.tukain.musicplayer.ACTION_UPDATE_FG";
     private static final String ACTION_STOP_FG = "com.tukain.musicplayer.ACTION_STOP_FG";
 
-    private static final String APP_VERSION = "4.3.2";
+    private static final String APP_VERSION = "4.4.0";
     private static final int MAX_PLAYBACK_RETRIES = 3;
     private static final long RETRY_DELAY_MS = 350L;
     private static final int[] ACCENT_COLORS = {
@@ -961,6 +966,7 @@ public class MusicPlayer extends Activity {
         final String artist;
         final String album;
         final long albumId;
+        final int trackNumber;
         final long durationMs;
         final long sizeBytes;
         final String mimeType;
@@ -971,18 +977,35 @@ public class MusicPlayer extends Activity {
         int cachedBitrateKbps;
         boolean metaLoaded;
 
-        Song(long id, String title, String artist, String album, long albumId,
+        Song(long id, String title, String artist, String album, long albumId, int trackNumber,
              long durationMs, long sizeBytes, String mimeType, Uri uri, String path) {
             this.id = id;
             this.title = title != null && !title.isEmpty() ? title : "Sem título";
             this.artist = artist != null && !artist.isEmpty() ? artist : "Desconhecido";
             this.album = album != null ? album : "";
             this.albumId = albumId;
+            this.trackNumber = Math.max(0, trackNumber);
             this.durationMs = Math.max(0, durationMs);
             this.sizeBytes = Math.max(0, sizeBytes);
             this.mimeType = mimeType != null ? mimeType : "";
             this.uri = uri;
             this.path = path != null ? path : "";
+        }
+    }
+
+    private static class Album {
+        final String key;
+        final String name;
+        String artist;
+        final long albumId;
+        final List<Song> songs = new ArrayList<>();
+        long totalDurationMs;
+
+        Album(String key, String name, String artist, long albumId) {
+            this.key = key;
+            this.name = name;
+            this.artist = artist;
+            this.albumId = albumId;
         }
     }
 
@@ -1057,11 +1080,15 @@ public class MusicPlayer extends Activity {
 
     private final List<Song> allSongs = new ArrayList<>();
     private final List<Song> displayedSongs = new ArrayList<>();
+    private final List<Album> allAlbums = new ArrayList<>();
+    private final List<Album> displayedAlbums = new ArrayList<>();
+    private final List<Song> displayedAlbumSongs = new ArrayList<>();
     private final List<Song> queue = new ArrayList<>();
     private final List<Song> originalQueue = new ArrayList<>();
     private final Set<Long> favoriteIds = new HashSet<>();
     private final List<Playlist> playlists = new ArrayList<>();
     private String activePlaylistId = null;
+    private String activeAlbumKey = null;
     private String pendingExportPlaylistId = null;
     private int currentQueueIndex = -1;
     private boolean isShuffleOn = false;
@@ -1113,6 +1140,17 @@ public class MusicPlayer extends Activity {
     private TextView emptyListText;
     private SongAdapter songAdapter;
     private FrameLayout shuffleBtn;
+    private FrameLayout albumsPane;
+    private GridView albumsGridView;
+    private TextView emptyAlbumsText;
+    private AlbumAdapter albumAdapter;
+    private FrameLayout albumDetailPane;
+    private ListView albumSongsListView;
+    private FrameLayout albumDetailArtFrame;
+    private ImageView albumDetailArt;
+    private TextView albumDetailTitle;
+    private TextView albumDetailSubtitle;
+    private AlbumSongAdapter albumSongAdapter;
     private FrameLayout queuePagePane;
     private ListView queuePageListView;
     private ScrollView changelogPane;
@@ -1896,11 +1934,17 @@ public class MusicPlayer extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         buildLibraryPane();
+        buildAlbumsPane();
+        buildAlbumDetailPane();
         buildQueuePagePane();
         buildChangelogPane();
         buildSettingsPane();
 
         contentHost.addView(libraryPane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(albumsPane, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHost.addView(albumDetailPane, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         contentHost.addView(queuePagePane, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2144,6 +2188,220 @@ public class MusicPlayer extends Activity {
         return btn;
     }
 
+    private void buildAlbumsPane() {
+        albumsPane = new FrameLayout(this);
+        albumsPane.setVisibility(View.GONE);
+
+        albumsGridView = new GridView(this);
+        albumsGridView.setNumColumns(3);
+        albumsGridView.setHorizontalSpacing(dp(10));
+        albumsGridView.setVerticalSpacing(dp(14));
+        albumsGridView.setPadding(dp(14), dp(14), dp(14), dp(88));
+        albumsGridView.setClipToPadding(false);
+        albumsGridView.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        albumsGridView.setVerticalScrollBarEnabled(false);
+        albumAdapter = new AlbumAdapter();
+        albumsGridView.setAdapter(albumAdapter);
+        albumsGridView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < displayedAlbums.size()) {
+                Album selected = displayedAlbums.get(position);
+                activeAlbumKey = selected.key;
+                switchPage(PAGE_ALBUM_DETAIL, true);
+            }
+        });
+        albumsGridView.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < displayedAlbums.size()) {
+                showAddAlbumToPlaylistModal(displayedAlbums.get(position));
+                return true;
+            }
+            return false;
+        });
+        albumsPane.addView(albumsGridView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        emptyAlbumsText = new TextView(this);
+        emptyAlbumsText.setTextColor(theme.textDim);
+        emptyAlbumsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        emptyAlbumsText.setGravity(Gravity.CENTER);
+        emptyAlbumsText.setPadding(dp(28), dp(28), dp(28), dp(28));
+        emptyAlbumsText.setVisibility(View.GONE);
+        albumsPane.addView(emptyAlbumsText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+    }
+
+    private void buildAlbumDetailPane() {
+        albumDetailPane = new FrameLayout(this);
+        albumDetailPane.setVisibility(View.GONE);
+
+        albumSongsListView = new ListView(this);
+        albumSongsListView.setDivider(null);
+        albumSongsListView.setDividerHeight(0);
+        albumSongsListView.setClipToPadding(false);
+        albumSongsListView.setPadding(0, 0, 0, dp(88));
+
+        LinearLayout albumHeader = new LinearLayout(this);
+        albumHeader.setOrientation(LinearLayout.VERTICAL);
+        albumHeader.setGravity(Gravity.CENTER_HORIZONTAL);
+        albumHeader.setPadding(dp(16), dp(12), dp(16), dp(8));
+
+        LinearLayout backRow = new LinearLayout(this);
+        backRow.setOrientation(LinearLayout.HORIZONTAL);
+        backRow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout backBtn = new LinearLayout(this);
+        backBtn.setOrientation(LinearLayout.HORIZONTAL);
+        backBtn.setGravity(Gravity.CENTER_VERTICAL);
+        backBtn.setBackground(roundBg(theme.surface, 10, theme.border, 1));
+        backBtn.setPadding(dp(10), dp(6), dp(12), dp(6));
+        IconView backIcon = new IconView(this, IconView.TYPE_BACK, theme.text);
+        backBtn.addView(backIcon, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        TextView backLabel = new TextView(this);
+        backLabel.setText("Álbuns");
+        backLabel.setTextColor(theme.text);
+        backLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        backLabel.setTypeface(null, Typeface.BOLD);
+        backLabel.setPadding(dp(6), 0, 0, 0);
+        backBtn.addView(backLabel);
+        backBtn.setOnClickListener(v -> switchPage(PAGE_ALBUMS, true));
+        addPressBounce(backBtn);
+        backRow.addView(backBtn);
+        albumHeader.addView(backRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int detailArtSize = Math.min(Math.min(screenW - dp(96), Math.round(screenH * 0.30f)), dp(232));
+        albumDetailArtFrame = new FrameLayout(this);
+        albumDetailArtFrame.setBackground(roundBg(theme.surfaceAlt, 20, theme.border, 1));
+        albumDetailArtFrame.setClipToOutline(true);
+        albumDetailArtFrame.setElevation(dp(8));
+        IconView placeholderIcon = new IconView(this, IconView.TYPE_ALBUM, theme.textDim);
+        albumDetailArtFrame.addView(placeholderIcon, new FrameLayout.LayoutParams(
+                dp(56), dp(56), Gravity.CENTER));
+        albumDetailArt = new ImageView(this);
+        albumDetailArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        albumDetailArtFrame.addView(albumDetailArt, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams dArtLp = new LinearLayout.LayoutParams(detailArtSize, detailArtSize);
+        dArtLp.topMargin = dp(10);
+        dArtLp.gravity = Gravity.CENTER_HORIZONTAL;
+        albumHeader.addView(albumDetailArtFrame, dArtLp);
+
+        albumDetailTitle = new TextView(this);
+        albumDetailTitle.setTextColor(theme.text);
+        albumDetailTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        albumDetailTitle.setTypeface(null, Typeface.BOLD);
+        albumDetailTitle.setGravity(Gravity.CENTER);
+        albumDetailTitle.setMaxLines(2);
+        albumDetailTitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dtLp.topMargin = dp(14);
+        albumHeader.addView(albumDetailTitle, dtLp);
+
+        albumDetailSubtitle = new TextView(this);
+        albumDetailSubtitle.setTextColor(theme.textDim);
+        albumDetailSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        albumDetailSubtitle.setGravity(Gravity.CENTER);
+        albumDetailSubtitle.setSingleLine(true);
+        albumDetailSubtitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dsLp.topMargin = dp(4);
+        albumHeader.addView(albumDetailSubtitle, dsLp);
+
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = dp(16);
+
+        View playBtn = makeAlbumActionButton(
+                "Reproduzir", IconView.TYPE_PLAY, theme.accent, theme.accentText, 0, () -> {
+                    if (!displayedAlbumSongs.isEmpty()) {
+                        startQueueFrom(displayedAlbumSongs, 0);
+                    }
+                });
+        LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pbLp.rightMargin = dp(8);
+        actionRow.addView(playBtn, pbLp);
+
+        View shuffleAlbumBtn = makeAlbumActionButton(
+                "Aleatório", IconView.TYPE_SHUFFLE, theme.surfaceAlt, theme.text, theme.border, () -> {
+                    if (!displayedAlbumSongs.isEmpty()) {
+                        shuffleAndPlaySongs(displayedAlbumSongs);
+                    }
+                });
+        actionRow.addView(shuffleAlbumBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        albumHeader.addView(actionRow, arLp);
+
+        View addPlaylistBtn = makeAlbumActionButton(
+                "Adicionar à playlist", IconView.TYPE_PLAYLIST_ADD, theme.surface, theme.text, theme.border, () -> {
+                    Album active = getActiveAlbum();
+                    if (active != null) {
+                        showAddAlbumToPlaylistModal(active);
+                    }
+                });
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        apLp.topMargin = dp(8);
+        albumHeader.addView(addPlaylistBtn, apLp);
+
+        View div = new View(this);
+        div.setBackgroundColor(theme.border);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.topMargin = dp(16);
+        albumHeader.addView(div, divLp);
+
+        albumSongsListView.addHeaderView(albumHeader, null, false);
+        albumSongAdapter = new AlbumSongAdapter();
+        albumSongsListView.setAdapter(albumSongAdapter);
+        albumSongsListView.setOnItemClickListener((parent, view, position, id) -> {
+            int idx = position - albumSongsListView.getHeaderViewsCount();
+            if (idx >= 0 && idx < displayedAlbumSongs.size()) {
+                startQueueFrom(displayedAlbumSongs, idx);
+            }
+        });
+        albumSongsListView.setOnItemLongClickListener((parent, view, position, id) -> {
+            int idx = position - albumSongsListView.getHeaderViewsCount();
+            if (idx >= 0 && idx < displayedAlbumSongs.size()) {
+                showAddToPlaylistModal(displayedAlbumSongs.get(idx));
+                return true;
+            }
+            return false;
+        });
+
+        albumDetailPane.addView(albumSongsListView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private View makeAlbumActionButton(String label, int iconType, int bgColor, int fgColor, int borderColor, Runnable onClick) {
+        LinearLayout btn = new LinearLayout(this);
+        btn.setOrientation(LinearLayout.HORIZONTAL);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(roundBg(bgColor, 12, borderColor, borderColor == 0 ? 0 : 1));
+        btn.setPadding(dp(12), dp(11), dp(12), dp(11));
+
+        IconView icon = new IconView(this, iconType, fgColor);
+        btn.addView(icon, new LinearLayout.LayoutParams(dp(17), dp(17)));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(fgColor);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setPadding(dp(8), 0, 0, 0);
+        btn.addView(tv);
+
+        btn.setOnClickListener(v -> onClick.run());
+        addPressBounce(btn);
+        return btn;
+    }
+
     private void buildQueuePagePane() {
         queuePagePane = new FrameLayout(this);
         queuePagePane.setVisibility(View.GONE);
@@ -2237,7 +2495,7 @@ public class MusicPlayer extends Activity {
             }
         } catch (Exception ignored) {
         }
-        return "# Changelog\n\n## 4.3.2 - 2026-12-31 - 18:50: 3 mudanças (0 bugs corrigidos)\n- Informações do arquivo de música ocultas por padrão no player\n- Adicionado marcador nas configurações para habilitar ou ocultar as informações do arquivo\n- Espaço liberado aproveitado no player com capa de álbum maior e controles posicionados mais abaixo\n";
+        return "# Changelog\n\n## 4.4.0 - 2026-12-31 - 19:02: 4 mudanças (0 bugs corrigidos)\n- Nova página Álbuns abaixo de Todas as músicas com visualização em grade de 3 colunas\n- Agrupamento automático de músicas do mesmo álbum ordenado por faixa e título\n- Página de detalhes do álbum com capa ampliada animada no topo e botões Reproduzir, Aleatório e Adicionar à playlist\n- Lista completa das faixas do álbum e suporte a busca de álbuns\n";
     }
 
     private void buildSettingsPane() {
@@ -2617,6 +2875,7 @@ public class MusicPlayer extends Activity {
 
         items.addView(navGroupLabel("Biblioteca"));
         items.addView(navItem("Todas as músicas", IconView.TYPE_NOTE, PAGE_LIBRARY, inDrawer));
+        items.addView(navItem("Álbuns", IconView.TYPE_ALBUM, PAGE_ALBUMS, inDrawer));
         items.addView(navItem("Favoritas", IconView.TYPE_HEART, PAGE_FAVORITES, inDrawer));
 
         items.addView(navGroupLabel("Reprodução"));
@@ -2658,7 +2917,8 @@ public class MusicPlayer extends Activity {
     }
 
     private View navItem(String label, int iconType, int targetPage, boolean closeOnTap) {
-        boolean active = currentPage == targetPage;
+        boolean active = currentPage == targetPage
+                || (targetPage == PAGE_ALBUMS && currentPage == PAGE_ALBUM_DETAIL);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2789,27 +3049,47 @@ public class MusicPlayer extends Activity {
         if (page == PAGE_PLAYLIST && getActivePlaylist() == null) {
             page = PAGE_LIBRARY;
         }
+        if (page == PAGE_ALBUM_DETAIL && getActiveAlbum() == null) {
+            page = PAGE_ALBUMS;
+        }
         currentPage = page;
-        boolean searchable = page == PAGE_LIBRARY || page == PAGE_FAVORITES || page == PAGE_PLAYLIST;
+        boolean songListPage = page == PAGE_LIBRARY || page == PAGE_FAVORITES || page == PAGE_PLAYLIST;
+        boolean searchable = songListPage || page == PAGE_ALBUMS;
         if (!searchable && isSearchOpen) {
             closeSearch();
         }
-        libraryPane.setVisibility(searchable ? View.VISIBLE : View.GONE);
+        libraryPane.setVisibility(songListPage ? View.VISIBLE : View.GONE);
         if (playlistActionScroll != null) {
             playlistActionScroll.setVisibility(page == PAGE_PLAYLIST ? View.VISIBLE : View.GONE);
+        }
+        if (albumsPane != null) {
+            albumsPane.setVisibility(page == PAGE_ALBUMS ? View.VISIBLE : View.GONE);
+        }
+        if (albumDetailPane != null) {
+            albumDetailPane.setVisibility(page == PAGE_ALBUM_DETAIL ? View.VISIBLE : View.GONE);
         }
         queuePagePane.setVisibility(page == PAGE_QUEUE ? View.VISIBLE : View.GONE);
         changelogPane.setVisibility(page == PAGE_CHANGELOG ? View.VISIBLE : View.GONE);
         settingsPane.setVisibility(page == PAGE_SETTINGS ? View.VISIBLE : View.GONE);
 
         searchIconBtn.setVisibility(searchable && !isSearchOpen ? View.VISIBLE : View.GONE);
-        headerStatsText.setVisibility(searchable && !isSearchOpen ? View.VISIBLE : View.GONE);
+        headerStatsText.setVisibility((searchable || page == PAGE_ALBUM_DETAIL) && !isSearchOpen ? View.VISIBLE : View.GONE);
 
         switch (page) {
             case PAGE_LIBRARY:
                 pageTitleText.setText("Músicas");
                 applyFilter();
                 break;
+            case PAGE_ALBUMS:
+                pageTitleText.setText("Álbuns");
+                applyAlbumsFilter();
+                break;
+            case PAGE_ALBUM_DETAIL: {
+                Album activeAlbum = getActiveAlbum();
+                pageTitleText.setText(activeAlbum != null ? activeAlbum.name : "Álbum");
+                bindAlbumDetail(activeAlbum, animate);
+                break;
+            }
             case PAGE_FAVORITES:
                 pageTitleText.setText("Favoritas");
                 applyFilter();
@@ -2941,6 +3221,7 @@ public class MusicPlayer extends Activity {
         String[] items = {
                 "Busca rápida: digite :artista, >3:00 ou <2:00",
                 "Motor nativo MediaExtractor + MediaCodec + AudioTrack sem congelar no seek",
+                "Álbuns em grade de 3 colunas com página dedicada e capa ampliada",
                 "Playlists M3U: crie, importe, exporte e acesse na seção Reprodução",
                 "AudioFocus: pausa automaticamente ao tocar áudio em outro app",
                 "Menu lateral fixo em tablets/laptops e menu hambúrguer no celular",
@@ -3118,10 +3399,14 @@ public class MusicPlayer extends Activity {
     }
 
     private void showCreatePlaylistModal() {
-        showCreatePlaylistModal(null);
+        showCreatePlaylistModal((List<Song>) null);
     }
 
     private void showCreatePlaylistModal(Song initialSong) {
+        showCreatePlaylistModal(initialSong != null ? Collections.singletonList(initialSong) : null);
+    }
+
+    private void showCreatePlaylistModal(List<Song> initialSongs) {
         LinearLayout card = makeModalCard("Nova playlist (M3U)");
         EditText input = new EditText(this);
         input.setHint("Nome da playlist");
@@ -3167,8 +3452,12 @@ public class MusicPlayer extends Activity {
                 return;
             }
             Playlist p = new Playlist(UUID.randomUUID().toString(), name);
-            if (initialSong != null) {
-                p.songIds.add(initialSong.id);
+            if (initialSongs != null) {
+                for (Song s : initialSongs) {
+                    if (s != null && !p.songIds.contains(s.id)) {
+                        p.songIds.add(s.id);
+                    }
+                }
             }
             playlists.add(p);
             savePlaylistM3uFile(p);
@@ -3176,11 +3465,13 @@ public class MusicPlayer extends Activity {
             activePlaylistId = p.id;
             closeModal();
             refreshNavMenus();
-            if (initialSong == null) {
+            if (initialSongs == null || initialSongs.isEmpty()) {
                 switchPage(PAGE_PLAYLIST, true);
                 showToast("Playlist \"" + p.name + "\" criada");
-            } else {
+            } else if (initialSongs.size() == 1) {
                 showToast("Adicionada a \"" + p.name + "\"");
+            } else {
+                showToast(p.songIds.size() + " músicas adicionadas a \"" + p.name + "\"");
             }
         });
         addPressBounce(create);
@@ -3192,6 +3483,114 @@ public class MusicPlayer extends Activity {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         }, 120);
+    }
+
+    private void showAddAlbumToPlaylistModal(Album album) {
+        if (album == null || album.songs.isEmpty()) return;
+        LinearLayout card = makeModalCard("Adicionar álbum à playlist");
+        TextView sub = new TextView(this);
+        sub.setText(album.name + " · " + album.songs.size() + (album.songs.size() == 1 ? " música" : " músicas"));
+        sub.setTextColor(theme.textDim);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.bottomMargin = dp(10);
+        card.addView(sub, sLp);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+
+        for (Playlist p : playlists) {
+            int alreadyCount = 0;
+            for (Song s : album.songs) {
+                if (p.songIds.contains(s.id)) {
+                    alreadyCount++;
+                }
+            }
+            boolean allIn = alreadyCount == album.songs.size();
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(roundBg(allIn ? withAlpha(theme.accent, theme.dark ? 0x26 : 0x35) : theme.surfaceAlt,
+                    10, allIn ? theme.accent : theme.border, 1));
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(8);
+            row.setLayoutParams(rLp);
+
+            IconView icon = new IconView(this, IconView.TYPE_PLAYLIST, allIn ? theme.accent : theme.textDim);
+            row.addView(icon, new LinearLayout.LayoutParams(dp(18), dp(18)));
+
+            TextView tv = new TextView(this);
+            tv.setText(p.name);
+            tv.setTextColor(theme.text);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            tv.setSingleLine(true);
+            tv.setEllipsize(TextUtils.TruncateAt.END);
+            tv.setPadding(dp(10), 0, dp(8), 0);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView badge = new TextView(this);
+            badge.setText(allIn ? "Na lista" : String.valueOf(p.songIds.size()));
+            badge.setTextColor(allIn ? (theme.dark ? theme.accent : darkenColor(theme.accent, 0.55f)) : theme.textDim);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            row.addView(badge);
+
+            row.setOnClickListener(v -> {
+                int added = 0;
+                for (Song s : album.songs) {
+                    if (!p.songIds.contains(s.id)) {
+                        p.songIds.add(s.id);
+                        added++;
+                    }
+                }
+                if (added > 0) {
+                    savePlaylistM3uFile(p);
+                    savePreferencesAndNotifyBackup();
+                    refreshNavMenus();
+                    showToast(added == 1
+                            ? "1 música adicionada a \"" + p.name + "\""
+                            : added + " músicas adicionadas a \"" + p.name + "\"");
+                } else {
+                    showToast("Álbum já está em \"" + p.name + "\"");
+                }
+                closeModal();
+            });
+            addPressBounce(row);
+            list.addView(row);
+        }
+
+        scroll.addView(list);
+        int maxListH = Math.min(dp(260), getResources().getDisplayMetrics().heightPixels / 3);
+        card.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, playlists.isEmpty() ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (!playlists.isEmpty() && playlists.size() > 5) {
+            scroll.getLayoutParams().height = maxListH;
+        }
+
+        TextView newBtn = new TextView(this);
+        newBtn.setText("+ Nova playlist com este álbum");
+        newBtn.setGravity(Gravity.CENTER);
+        newBtn.setTextColor(theme.accentText);
+        newBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        newBtn.setTypeface(null, Typeface.BOLD);
+        newBtn.setBackground(roundBg(theme.accent, 10, 0, 0));
+        newBtn.setPadding(dp(14), dp(11), dp(14), dp(11));
+        newBtn.setOnClickListener(v -> {
+            closeModal();
+            showCreatePlaylistModal(album.songs);
+        });
+        addPressBounce(newBtn);
+        LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nLp.topMargin = dp(4);
+        card.addView(newBtn, nLp);
+
+        presentModal(card);
     }
 
     private void showRenamePlaylistModal(Playlist playlist) {
@@ -3846,16 +4245,21 @@ public class MusicPlayer extends Activity {
         searchInput.setVisibility(View.GONE);
         searchClearBtn.setVisibility(View.GONE);
         pageTitleText.setVisibility(View.VISIBLE);
-        boolean searchable = currentPage == PAGE_LIBRARY || currentPage == PAGE_FAVORITES || currentPage == PAGE_PLAYLIST;
+        boolean searchable = currentPage == PAGE_LIBRARY || currentPage == PAGE_FAVORITES
+                || currentPage == PAGE_PLAYLIST || currentPage == PAGE_ALBUMS;
         searchIconBtn.setVisibility(searchable ? View.VISIBLE : View.GONE);
         headerSpacer.setVisibility(View.VISIBLE);
-        headerStatsText.setVisibility(searchable ? View.VISIBLE : View.GONE);
+        headerStatsText.setVisibility(searchable || currentPage == PAGE_ALBUM_DETAIL ? View.VISIBLE : View.GONE);
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) {
             imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
         }
         currentSearchQuery = "";
-        applyFilter();
+        if (currentPage == PAGE_ALBUMS) {
+            applyAlbumsFilter();
+        } else {
+            applyFilter();
+        }
     }
 
     private static class PillHighlightSpan extends ReplacementSpan {
@@ -3929,6 +4333,14 @@ public class MusicPlayer extends Activity {
     }
 
     private void applyFilter() {
+        if (currentPage == PAGE_ALBUMS) {
+            applyAlbumsFilter();
+            return;
+        }
+        if (currentPage == PAGE_ALBUM_DETAIL) {
+            bindAlbumDetail(getActiveAlbum(), false);
+            return;
+        }
         displayedSongs.clear();
         List<Song> source = new ArrayList<>();
         boolean preservePlaylistOrder = false;
@@ -4029,6 +4441,156 @@ public class MusicPlayer extends Activity {
         }
         if (songAdapter != null) {
             songAdapter.notifyDataSetChanged();
+        }
+    }
+
+    private void rebuildAlbums() {
+        allAlbums.clear();
+        Map<String, Album> byKey = new LinkedHashMap<>();
+        Map<String, Set<String>> albumArtists = new LinkedHashMap<>();
+
+        for (Song song : allSongs) {
+            String raw = song.album != null ? song.album.trim() : "";
+            boolean isUnknown = raw.isEmpty()
+                    || raw.equalsIgnoreCase("<unknown>")
+                    || raw.equalsIgnoreCase("unknown");
+            String displayName = isUnknown ? "Álbum desconhecido" : raw;
+            String key = isUnknown ? "__unknown__" : displayName.toLowerCase(Locale.ROOT);
+
+            Album album = byKey.get(key);
+            if (album == null) {
+                album = new Album(key, displayName, song.artist, song.albumId);
+                byKey.put(key, album);
+                albumArtists.put(key, new LinkedHashSet<>());
+            }
+            album.songs.add(song);
+            album.totalDurationMs += song.durationMs;
+            if (song.artist != null && !song.artist.isEmpty() && !song.artist.equals("Desconhecido")) {
+                albumArtists.get(key).add(song.artist);
+            }
+        }
+
+        for (Album album : byKey.values()) {
+            Set<String> artists = albumArtists.get(album.key);
+            if (artists != null && artists.size() > 1) {
+                album.artist = "Vários artistas";
+            } else if (artists != null && artists.size() == 1) {
+                album.artist = artists.iterator().next();
+            }
+            Collections.sort(album.songs, (a, b) -> {
+                if (a.trackNumber != b.trackNumber) {
+                    if (a.trackNumber == 0) return 1;
+                    if (b.trackNumber == 0) return -1;
+                    return Integer.compare(a.trackNumber, b.trackNumber);
+                }
+                return a.title.compareToIgnoreCase(b.title);
+            });
+            allAlbums.add(album);
+        }
+
+        Collections.sort(allAlbums, (a, b) -> {
+            if ("__unknown__".equals(a.key) && !"__unknown__".equals(b.key)) return 1;
+            if (!"__unknown__".equals(a.key) && "__unknown__".equals(b.key)) return -1;
+            return a.name.compareToIgnoreCase(b.name);
+        });
+    }
+
+    private Album getActiveAlbum() {
+        if (activeAlbumKey == null) return null;
+        for (Album a : allAlbums) {
+            if (activeAlbumKey.equals(a.key)) {
+                return a;
+            }
+        }
+        return null;
+    }
+
+    private void applyAlbumsFilter() {
+        displayedAlbums.clear();
+        String q = currentSearchQuery.trim();
+        if (q.isEmpty()) {
+            displayedAlbums.addAll(allAlbums);
+        } else if (q.startsWith(":")) {
+            String term = q.substring(1).trim().toLowerCase(Locale.ROOT);
+            for (Album a : allAlbums) {
+                if (term.isEmpty() || a.artist.toLowerCase(Locale.ROOT).contains(term)) {
+                    displayedAlbums.add(a);
+                }
+            }
+        } else {
+            String term = q.toLowerCase(Locale.ROOT);
+            for (Album a : allAlbums) {
+                if (a.name.toLowerCase(Locale.ROOT).contains(term)
+                        || a.artist.toLowerCase(Locale.ROOT).contains(term)) {
+                    displayedAlbums.add(a);
+                }
+            }
+        }
+
+        if (headerStatsText != null && currentPage == PAGE_ALBUMS) {
+            int totalTracks = 0;
+            for (Album a : displayedAlbums) {
+                totalTracks += a.songs.size();
+            }
+            String aLabel = displayedAlbums.size() == 1 ? "1 álbum" : displayedAlbums.size() + " álbuns";
+            String sLabel = totalTracks == 1 ? "1 música" : totalTracks + " músicas";
+            headerStatsText.setText(aLabel + " · " + sLabel);
+        }
+
+        if (emptyAlbumsText != null) {
+            if (displayedAlbums.isEmpty()) {
+                emptyAlbumsText.setVisibility(View.VISIBLE);
+                emptyAlbumsText.setText(!q.isEmpty()
+                        ? "Nenhum álbum encontrado para \"" + q + "\"."
+                        : "Nenhum álbum encontrado no dispositivo.");
+            } else {
+                emptyAlbumsText.setVisibility(View.GONE);
+            }
+        }
+        if (albumAdapter != null) {
+            albumAdapter.notifyDataSetChanged();
+        }
+    }
+
+    private void bindAlbumDetail(Album album, boolean animateCover) {
+        if (album == null) {
+            displayedAlbumSongs.clear();
+            if (albumSongAdapter != null) albumSongAdapter.notifyDataSetChanged();
+            return;
+        }
+        displayedAlbumSongs.clear();
+        displayedAlbumSongs.addAll(album.songs);
+        if (albumDetailTitle != null) {
+            albumDetailTitle.setText(album.name);
+        }
+        if (albumDetailSubtitle != null) {
+            String countLabel = album.songs.size() == 1 ? "1 música" : album.songs.size() + " músicas";
+            albumDetailSubtitle.setText(album.artist + " · " + countLabel + " · " + formatDuration(album.totalDurationMs));
+        }
+        if (headerStatsText != null && currentPage == PAGE_ALBUM_DETAIL) {
+            String label = album.songs.size() == 1 ? "1 música" : album.songs.size() + " músicas";
+            headerStatsText.setText(label + " · " + formatDuration(album.totalDurationMs));
+        }
+        if (albumDetailArt != null) {
+            loadAlbumArtInto(album, albumDetailArt);
+        }
+        if (albumDetailArtFrame != null && animateCover) {
+            albumDetailArtFrame.animate().cancel();
+            albumDetailArtFrame.setScaleX(0.62f);
+            albumDetailArtFrame.setScaleY(0.62f);
+            albumDetailArtFrame.setAlpha(0.35f);
+            albumDetailArtFrame.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(260)
+                    .start();
+        }
+        if (albumSongsListView != null) {
+            albumSongsListView.setSelection(0);
+        }
+        if (albumSongAdapter != null) {
+            albumSongAdapter.notifyDataSetChanged();
         }
     }
 
@@ -4687,6 +5249,7 @@ public class MusicPlayer extends Activity {
                     MediaStore.Audio.Media.ARTIST,
                     MediaStore.Audio.Media.ALBUM,
                     MediaStore.Audio.Media.ALBUM_ID,
+                    MediaStore.Audio.Media.TRACK,
                     MediaStore.Audio.Media.DURATION,
                     MediaStore.Audio.Media.SIZE,
                     MediaStore.Audio.Media.MIME_TYPE,
@@ -4700,6 +5263,7 @@ public class MusicPlayer extends Activity {
                     int aCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST);
                     int alCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM);
                     int aidCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID);
+                    int trCol = c.getColumnIndex(MediaStore.Audio.Media.TRACK);
                     int dCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION);
                     int sCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE);
                     int mCol = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE);
@@ -4708,12 +5272,14 @@ public class MusicPlayer extends Activity {
                         long id = c.getLong(idCol);
                         Uri songUri = ContentUris.withAppendedId(uri, id);
                         String path = pCol >= 0 ? c.getString(pCol) : "";
+                        int trackNum = trCol >= 0 ? c.getInt(trCol) : 0;
                         loaded.add(new Song(
                                 id,
                                 c.getString(tCol),
                                 c.getString(aCol),
                                 c.getString(alCol),
                                 c.getLong(aidCol),
+                                trackNum,
                                 c.getLong(dCol),
                                 c.getLong(sCol),
                                 c.getString(mCol),
@@ -4729,9 +5295,20 @@ public class MusicPlayer extends Activity {
                 if (isDestroyedState) return;
                 allSongs.clear();
                 allSongs.addAll(loaded);
+                rebuildAlbums();
                 resolveAllPlaylistRawEntries();
                 refreshNavMenus();
                 applyFilter();
+                if (currentPage == PAGE_ALBUMS) {
+                    applyAlbumsFilter();
+                } else if (currentPage == PAGE_ALBUM_DETAIL) {
+                    Album active = getActiveAlbum();
+                    if (active != null) {
+                        bindAlbumDetail(active, false);
+                    } else {
+                        switchPage(PAGE_ALBUMS, false);
+                    }
+                }
             });
         });
     }
@@ -5459,11 +6036,15 @@ public class MusicPlayer extends Activity {
     }
 
     private void shuffleAndPlay() {
-        if (displayedSongs.isEmpty()) return;
+        shuffleAndPlaySongs(displayedSongs);
+    }
+
+    private void shuffleAndPlaySongs(List<Song> source) {
+        if (source == null || source.isEmpty()) return;
         originalQueue.clear();
-        originalQueue.addAll(displayedSongs);
+        originalQueue.addAll(source);
         queue.clear();
-        queue.addAll(displayedSongs);
+        queue.addAll(source);
         Collections.shuffle(queue);
         isShuffleOn = true;
         updateShuffleButtonUi();
@@ -5472,6 +6053,12 @@ public class MusicPlayer extends Activity {
     }
 
     private void syncPlaybackToUi() {
+        if (songAdapter != null) {
+            songAdapter.notifyDataSetChanged();
+        }
+        if (albumSongAdapter != null) {
+            albumSongAdapter.notifyDataSetChanged();
+        }
         if (currentQueueIndex < 0 || currentQueueIndex >= queue.size()) {
             miniPlayer.setVisibility(View.GONE);
             updateFavoriteIcon();
@@ -6088,6 +6675,65 @@ public class MusicPlayer extends Activity {
         });
     }
 
+    private void loadAlbumArtInto(Album album, ImageView iv) {
+        if (iv == null || album == null) return;
+        iv.setTag(album.key);
+        for (Song s : album.songs) {
+            Bitmap cached = artCache.get(s.id);
+            if (cached != null) {
+                iv.setImageBitmap(cached);
+                return;
+            }
+        }
+        iv.setImageBitmap(null);
+        final List<Song> candidates = new ArrayList<>(album.songs);
+        executor.execute(() -> {
+            Bitmap bmp = null;
+            Song matched = null;
+            for (Song s : candidates) {
+                Bitmap cached = artCache.get(s.id);
+                if (cached != null) {
+                    bmp = cached;
+                    matched = s;
+                    break;
+                }
+                MediaMetadataRetriever mmr = new MediaMetadataRetriever();
+                try {
+                    mmr.setDataSource(this, s.uri);
+                    byte[] data = mmr.getEmbeddedPicture();
+                    if (data != null && data.length > 0) {
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = computeInSampleSize(bounds, 512);
+                        bmp = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+                        if (bmp != null) {
+                            matched = s;
+                            break;
+                        }
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    try {
+                        mmr.release();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            if (bmp != null && matched != null) {
+                artCache.put(matched.id, bmp);
+                final Bitmap finalBmp = bmp;
+                handler.post(() -> {
+                    if (isDestroyedState) return;
+                    if (album.key.equals(iv.getTag())) {
+                        iv.setImageBitmap(finalBmp);
+                    }
+                });
+            }
+        });
+    }
+
     private String formatDuration(long ms) {
         long safeMs = Math.max(0, ms);
         long totalSec = safeMs / 1000;
@@ -6265,6 +6911,8 @@ public class MusicPlayer extends Activity {
             closeFullPlayer();
         } else if (isSearchOpen) {
             closeSearch();
+        } else if (currentPage == PAGE_ALBUM_DETAIL) {
+            switchPage(PAGE_ALBUMS, true);
         } else if (currentPage != PAGE_LIBRARY) {
             switchPage(PAGE_LIBRARY, true);
         } else {
@@ -6439,6 +7087,201 @@ public class MusicPlayer extends Activity {
         }
     }
 
+    private static class SquareFrameLayout extends FrameLayout {
+        SquareFrameLayout(Context ctx) {
+            super(ctx);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(widthMeasureSpec, widthMeasureSpec);
+        }
+    }
+
+    private class AlbumAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return displayedAlbums.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return displayedAlbums.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Album album = displayedAlbums.get(position);
+            AlbumViewHolder vh;
+            if (convertView == null) {
+                LinearLayout card = new LinearLayout(MusicPlayer.this);
+                card.setOrientation(LinearLayout.VERTICAL);
+
+                SquareFrameLayout artBox = new SquareFrameLayout(MusicPlayer.this);
+                artBox.setBackground(roundBg(theme.surfaceAlt, 14, theme.border, 1));
+                artBox.setClipToOutline(true);
+                IconView placeholder = new IconView(MusicPlayer.this, IconView.TYPE_ALBUM, theme.textDim);
+                artBox.addView(placeholder, new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
+                ImageView art = new ImageView(MusicPlayer.this);
+                art.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                artBox.addView(art, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                card.addView(artBox, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                TextView title = new TextView(MusicPlayer.this);
+                title.setTextColor(theme.text);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                title.setTypeface(null, Typeface.BOLD);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tLp.topMargin = dp(6);
+                card.addView(title, tLp);
+
+                TextView sub = new TextView(MusicPlayer.this);
+                sub.setTextColor(theme.textDim);
+                sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                sub.setSingleLine(true);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                sLp.topMargin = dp(2);
+                card.addView(sub, sLp);
+
+                vh = new AlbumViewHolder(art, title, sub);
+                card.setTag(vh);
+                convertView = card;
+            } else {
+                vh = (AlbumViewHolder) convertView.getTag();
+            }
+
+            vh.title.setText(album.name);
+            String countText = album.songs.size() == 1 ? "1 música" : album.songs.size() + " músicas";
+            vh.subtitle.setText(countText + " · " + album.artist);
+            loadAlbumArtInto(album, vh.art);
+            return convertView;
+        }
+    }
+
+    private static class AlbumViewHolder {
+        final ImageView art;
+        final TextView title;
+        final TextView subtitle;
+
+        AlbumViewHolder(ImageView art, TextView title, TextView subtitle) {
+            this.art = art;
+            this.title = title;
+            this.subtitle = subtitle;
+        }
+    }
+
+    private class AlbumSongAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return displayedAlbumSongs.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return displayedAlbumSongs.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return displayedAlbumSongs.get(position).id;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Song s = displayedAlbumSongs.get(position);
+            AlbumSongViewHolder vh;
+            if (convertView == null) {
+                LinearLayout row = new LinearLayout(MusicPlayer.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(14), dp(8), dp(14), dp(8));
+
+                TextView num = new TextView(MusicPlayer.this);
+                num.setGravity(Gravity.CENTER);
+                num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                num.setTypeface(null, Typeface.BOLD);
+                num.setBackground(roundBg(theme.surfaceAlt, 10, theme.border, 1));
+                row.addView(num, new LinearLayout.LayoutParams(dp(38), dp(38)));
+
+                LinearLayout meta = new LinearLayout(MusicPlayer.this);
+                meta.setOrientation(LinearLayout.VERTICAL);
+                meta.setPadding(dp(12), 0, dp(10), 0);
+
+                TextView title = new TextView(MusicPlayer.this);
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                title.setSingleLine(true);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                meta.addView(title);
+
+                TextView artist = new TextView(MusicPlayer.this);
+                artist.setTextColor(theme.textDim);
+                artist.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                artist.setSingleLine(true);
+                artist.setEllipsize(TextUtils.TruncateAt.END);
+                meta.addView(artist);
+
+                row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView dur = new TextView(MusicPlayer.this);
+                dur.setTextColor(theme.textDim);
+                dur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                row.addView(dur, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                vh = new AlbumSongViewHolder(num, title, artist, dur);
+                row.setTag(vh);
+                convertView = row;
+            } else {
+                vh = (AlbumSongViewHolder) convertView.getTag();
+            }
+
+            boolean isCurrent = currentQueueIndex >= 0 && currentQueueIndex < queue.size()
+                    && queue.get(currentQueueIndex).id == s.id;
+            int trackDisplay = s.trackNumber > 0 ? (s.trackNumber % 1000) : (position + 1);
+            if (trackDisplay <= 0) trackDisplay = position + 1;
+            vh.trackNum.setText(String.valueOf(trackDisplay));
+            int activeColor = theme.dark ? theme.accent : darkenColor(theme.accent, 0.55f);
+            vh.trackNum.setTextColor(isCurrent ? activeColor : theme.textDim);
+            vh.trackNum.setBackground(roundBg(
+                    isCurrent ? withAlpha(theme.accent, theme.dark ? 0x24 : 0x30) : theme.surfaceAlt,
+                    10,
+                    isCurrent ? theme.accent : theme.border,
+                    1));
+            vh.title.setTextColor(isCurrent ? activeColor : theme.text);
+            vh.title.setTypeface(null, isCurrent ? Typeface.BOLD : Typeface.NORMAL);
+            vh.title.setText(s.title);
+            vh.artist.setText(s.artist);
+            vh.duration.setText(formatDuration(s.durationMs));
+            return convertView;
+        }
+    }
+
+    private static class AlbumSongViewHolder {
+        final TextView trackNum;
+        final TextView title;
+        final TextView artist;
+        final TextView duration;
+
+        AlbumSongViewHolder(TextView trackNum, TextView title, TextView artist, TextView duration) {
+            this.trackNum = trackNum;
+            this.title = title;
+            this.artist = artist;
+            this.duration = duration;
+        }
+    }
+
     private static class IconView extends View {
         static final int TYPE_PLAY = 1;
         static final int TYPE_PAUSE = 2;
@@ -6458,6 +7301,8 @@ public class MusicPlayer extends Activity {
         static final int TYPE_PLAYLIST_ADD = 16;
         static final int TYPE_PLUS = 17;
         static final int TYPE_IMPORT = 18;
+        static final int TYPE_ALBUM = 19;
+        static final int TYPE_BACK = 20;
 
         private int type;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -6667,6 +7512,24 @@ public class MusicPlayer extends Activity {
                     path.lineTo(cx + w * 0.22f, t + h * 0.46f);
                     c.drawPath(path, paint);
                     c.drawLine(l + w * 0.18f, t + h * 0.82f, r - w * 0.18f, t + h * 0.82f, paint);
+                    break;
+                case TYPE_ALBUM:
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2.2f, w * 0.10f));
+                    c.drawCircle(cx, cy, Math.min(w, h) * 0.36f, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    c.drawCircle(cx, cy, Math.min(w, h) * 0.11f, paint);
+                    break;
+                case TYPE_BACK:
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(2.4f, w * 0.12f));
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    paint.setStrokeJoin(Paint.Join.ROUND);
+                    c.drawLine(r - w * 0.18f, cy, l + w * 0.22f, cy, paint);
+                    path.moveTo(l + w * 0.44f, t + h * 0.26f);
+                    path.lineTo(l + w * 0.20f, cy);
+                    path.lineTo(l + w * 0.44f, b - h * 0.26f);
+                    c.drawPath(path, paint);
                     break;
                 default:
                     break;
