@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Músicas — Download v4.2.0</title>
+    <title>Músicas — Download v4.3.0</title>
     <meta
       name="description"
-      content="Baixe o APK e o código-fonte mais recentes do Músicas v4.2.0, player Android nativo em Java puro com playlists M3U e tema Monokai Pro."
+      content="Baixe o APK e o código-fonte mais recentes do Músicas v4.3.0, player Android nativo em Java puro com playlists M3U e tema Monokai Pro."
     />
-    <meta property="og:title" content="Músicas — Download v4.2.0" />
+    <meta property="og:title" content="Músicas — Download v4.3.0" />
     <meta
       property="og:description"
       content="Player Android nativo em Java puro com playlists M3U, MediaCodec + AudioTrack, AudioFocus e tema Monokai Pro."
@@ -533,7 +533,7 @@
               Player Android nativo em Java puro com playlists M3U, motor
               <span class="mono">MediaCodec + AudioTrack</span> e tema Monokai Pro.
             </p>
-            <p class="meta mono" id="meta-line">v4.2.0 · Android 8.0–15 · Domínio público</p>
+            <p class="meta mono" id="meta-line">v4.3.0 · Android 8.0–15 · Domínio público</p>
           </div>
 
           <div class="actions">
@@ -543,7 +543,7 @@
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              <span id="apk-label">Baixar APK (v4.2.0)</span>
+              <span id="apk-label">Baixar APK (v4.3.0)</span>
             </a>
 
             <a class="btn btn-secondary" id="zip-btn" href="#repo">
@@ -586,19 +586,27 @@
         </section>
       </main>
 
-      <footer id="footer-text">Músicas v4.2.0 · Monokai Pro · Domínio público (Unlicense)</footer>
+      <footer id="footer-text">Músicas v4.3.0 · Monokai Pro · Domínio público (Unlicense)</footer>
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <script>
       (function () {
-        var APP_VERSION = "4.2.0";
+        var APP_VERSION = "4.3.0";
         var GITHUB_REPO_CONFIG = "__GITHUB_REPO__";
         var THEME_KEY = "musicas_theme";
 
         var CHANGELOG_TEXT = [
           "# Changelog",
+          "",
+          "## 4.3.0 - 2026-12-31 - 10:42: 4 mudanças (1 bug corrigido)",
+          "",
+          "- Corrigido o encerramento do player ao reproduzir em segundo plano ou com a tela bloqueada",
+          "  - Adicionado PlaybackService em primeiro plano (foregroundServiceType=\"mediaPlayback\", stopWithTask=\"false\") com permissões FOREGROUND_SERVICE e FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+          "  - Controles da notificação e tela de bloqueio migrados para PendingIntent.getService + MediaSession independentes da janela do app",
+          "  - Avanço automático de faixa e retentativas silenciosas (até 3x) mantidos mesmo após o fechamento da Activity",
+          "  - PARTIAL_WAKE_LOCK dedicado estendido para 60 minutos durante a reprodução ativa",
           "",
           "## 4.2.0 - 2026-12-31 - 10:35: 3 mudanças (0 bugs corrigidos)",
           "",

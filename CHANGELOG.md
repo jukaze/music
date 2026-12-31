@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.3.0 - 2026-12-31 - 10:42: 4 mudanças (1 bug corrigido)
+
+- Corrigido o encerramento do player ao reproduzir em segundo plano ou com a tela bloqueada
+  - Adicionado `PlaybackService` em primeiro plano (`foregroundServiceType="mediaPlayback"`, `stopWithTask="false"`) com permissões `FOREGROUND_SERVICE` e `FOREGROUND_SERVICE_MEDIA_PLAYBACK`
+  - Controles da notificação e tela de bloqueio migrados para `PendingIntent.getService` + `MediaSession` independentes da janela do app
+  - Avanço automático de faixa e retentativas silenciosas (até 3x) mantidos mesmo após o fechamento da Activity
+  - `PARTIAL_WAKE_LOCK` dedicado estendido para 60 minutos durante a reprodução ativa
+
 ## 4.2.0 - 2026-12-31 - 10:35: 3 mudanças (0 bugs corrigidos)
 
 - Página web convertida para um único arquivo `index.html` em HTML, CSS e JavaScript puros (sem React)

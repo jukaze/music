@@ -7,6 +7,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.Service;
 import android.app.backup.BackupAgentHelper;
 import android.app.backup.BackupManager;
 import android.app.backup.SharedPreferencesBackupHelper;
@@ -20,6 +21,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -52,6 +54,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
@@ -153,8 +156,11 @@ public class MusicPlayer extends Activity {
     private static final String ACTION_PREV = "com.tukain.musicplayer.ACTION_PREV";
     private static final String ACTION_PLAY_PAUSE = "com.tukain.musicplayer.ACTION_PLAY_PAUSE";
     private static final String ACTION_NEXT = "com.tukain.musicplayer.ACTION_NEXT";
+    private static final String ACTION_START_FG = "com.tukain.musicplayer.ACTION_START_FG";
+    private static final String ACTION_UPDATE_FG = "com.tukain.musicplayer.ACTION_UPDATE_FG";
+    private static final String ACTION_STOP_FG = "com.tukain.musicplayer.ACTION_STOP_FG";
 
-    private static final String APP_VERSION = "4.2.0";
+    private static final String APP_VERSION = "4.3.0";
     private static final int MAX_PLAYBACK_RETRIES = 3;
     private static final long RETRY_DELAY_MS = 350L;
     private static final int[] ACCENT_COLORS = {
@@ -189,6 +195,763 @@ public class MusicPlayer extends Activity {
         @Override
         public void onCreate() {
             addHelper("prefs", new SharedPreferencesBackupHelper(this, PREFS_NAME));
+        }
+    }
+
+    public static class PlaybackService extends Service {
+        static volatile boolean fgActive = false;
+        static volatile Notification lastNotification = null;
+        static volatile MusicPlayer uiRef = null;
+        static volatile Context appCtx = null;
+        static volatile MediaSession sharedSession = null;
+        static volatile NativeAudioEngine sharedEngine = null;
+        static volatile AudioManager sharedAudioManager = null;
+        static volatile AudioFocusRequest sharedFocusRequest = null;
+        static volatile boolean sharedHasFocus = false;
+        static volatile boolean sharedResumeOnFocusGain = false;
+        static volatile boolean sharedIsPlaying = false;
+        static volatile boolean sharedIsPrepared = false;
+        static volatile boolean sharedIsRepeatOne = false;
+        static volatile boolean sharedIsShuffleOn = false;
+        static volatile boolean sharedPreciseSeek = false;
+        static volatile int sharedQueueIndex = -1;
+        static volatile int sharedGeneration = 0;
+        static volatile int sharedRetryCount = 0;
+        static volatile int sharedLastPosMs = 0;
+        static volatile int sharedLastRetryStartMs = 0;
+        static volatile Bitmap sharedArt = null;
+        static final List<Song> sharedQueue = new ArrayList<>();
+        static final List<Song> sharedOriginalQueue = new ArrayList<>();
+        static final Handler bgHandler = new Handler(Looper.getMainLooper());
+        static Runnable bgRetryRunnable = null;
+        static PowerManager.WakeLock bgWakeLock = null;
+        static BroadcastReceiver bgNoisyReceiver = null;
+        static boolean bgNoisyRegistered = false;
+
+        private static final AudioManager.OnAudioFocusChangeListener bgFocusListener = focusChange -> {
+            MusicPlayer ui = uiRef;
+            if (ui != null && !ui.isDestroyedState) {
+                ui.handleAudioFocusChange(focusChange);
+                return;
+            }
+            switch (focusChange) {
+                case AudioManager.AUDIOFOCUS_GAIN:
+                    sharedHasFocus = true;
+                    if (sharedEngine != null) sharedEngine.setVolume(1.0f);
+                    if (sharedResumeOnFocusGain) {
+                        sharedResumeOnFocusGain = false;
+                        bgResume();
+                    }
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS:
+                    sharedHasFocus = false;
+                    sharedResumeOnFocusGain = false;
+                    bgPause(true);
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                    sharedHasFocus = false;
+                    sharedResumeOnFocusGain = sharedIsPlaying;
+                    bgPause(false);
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                    if (sharedEngine != null) sharedEngine.setVolume(0.2f);
+                    break;
+                default:
+                    break;
+            }
+        };
+
+        static boolean hasLiveSession() {
+            return (sharedEngine != null && (sharedIsPlaying || sharedResumeOnFocusGain || sharedIsPrepared))
+                    || bgRetryRunnable != null;
+        }
+
+        static void ensureChannel(Context ctx) {
+            if (ctx == null) return;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_ID, "Reprodução de Música", NotificationManager.IMPORTANCE_LOW);
+                ch.setShowBadge(false);
+                ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(ch);
+            }
+        }
+
+        static void ensureNoisyReceiver(Context ctx) {
+            if (ctx == null || bgNoisyRegistered) return;
+            if (bgNoisyReceiver == null) {
+                bgNoisyReceiver = new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        if (!AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) return;
+                        MusicPlayer ui = uiRef;
+                        if (ui != null && !ui.isDestroyedState) {
+                            if (ui.isPlaying) {
+                                ui.resumeOnFocusGain = false;
+                                ui.pausePlaybackInternal(true);
+                                ui.showToast("Áudio pausado (saída desconectada)");
+                            }
+                        } else if (sharedIsPlaying) {
+                            sharedResumeOnFocusGain = false;
+                            bgPause(true);
+                        }
+                    }
+                };
+            }
+            try {
+                IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+                if (Build.VERSION.SDK_INT >= 33) {
+                    ctx.getApplicationContext().registerReceiver(bgNoisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                } else {
+                    ctx.getApplicationContext().registerReceiver(bgNoisyReceiver, filter);
+                }
+                bgNoisyRegistered = true;
+            } catch (Exception ignored) {
+            }
+        }
+
+        static void unregisterNoisy(Context ctx) {
+            if (!bgNoisyRegistered || bgNoisyReceiver == null || ctx == null) return;
+            try {
+                ctx.getApplicationContext().unregisterReceiver(bgNoisyReceiver);
+            } catch (Exception ignored) {
+            }
+            bgNoisyRegistered = false;
+        }
+
+        static void acquireWakeLock(Context ctx) {
+            if (ctx == null) return;
+            try {
+                if (bgWakeLock == null) {
+                    PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        bgWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Músicas:PlaybackService");
+                        bgWakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (bgWakeLock != null) {
+                    if (bgWakeLock.isHeld()) {
+                        bgWakeLock.release();
+                    }
+                    bgWakeLock.acquire(60 * 60 * 1000L);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        static void releaseWakeLock() {
+            try {
+                if (bgWakeLock != null && bgWakeLock.isHeld()) {
+                    bgWakeLock.release();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        static void cancelBgRetry() {
+            if (bgRetryRunnable != null) {
+                bgHandler.removeCallbacks(bgRetryRunnable);
+                bgRetryRunnable = null;
+            }
+        }
+
+        static void syncFromActivity(MusicPlayer act) {
+            appCtx = act.getApplicationContext();
+            sharedSession = act.mediaSession;
+            sharedEngine = act.audioEngine;
+            sharedAudioManager = act.audioManager;
+            sharedFocusRequest = act.audioFocusRequest;
+            sharedHasFocus = act.hasAudioFocus;
+            sharedResumeOnFocusGain = act.resumeOnFocusGain;
+            sharedIsPlaying = act.isPlaying;
+            sharedIsPrepared = act.isPrepared;
+            sharedIsRepeatOne = act.isRepeatOne;
+            sharedIsShuffleOn = act.isShuffleOn;
+            sharedPreciseSeek = act.preciseSeek;
+            sharedQueueIndex = act.currentQueueIndex;
+            sharedGeneration = act.playbackGeneration;
+            sharedRetryCount = act.playbackRetryCount;
+            sharedLastPosMs = act.lastKnownPlaybackPositionMs;
+            sharedLastRetryStartMs = act.lastRetryStartMs;
+            sharedQueue.clear();
+            sharedQueue.addAll(act.queue);
+            sharedOriginalQueue.clear();
+            sharedOriginalQueue.addAll(act.originalQueue);
+            if (act.currentQueueIndex >= 0 && act.currentQueueIndex < act.queue.size() && act.artCache != null) {
+                Song current = act.queue.get(act.currentQueueIndex);
+                Bitmap art = act.artCache.get(current.id);
+                if (art != null) {
+                    sharedArt = art;
+                }
+            }
+        }
+
+        static void restoreToActivity(MusicPlayer act) {
+            act.mediaSession = sharedSession;
+            act.audioEngine = sharedEngine;
+            act.audioFocusRequest = sharedFocusRequest;
+            act.hasAudioFocus = sharedHasFocus;
+            act.resumeOnFocusGain = sharedResumeOnFocusGain;
+            act.isPlaying = sharedIsPlaying;
+            act.isPrepared = sharedIsPrepared;
+            act.isRepeatOne = sharedIsRepeatOne;
+            act.isShuffleOn = sharedIsShuffleOn;
+            act.currentQueueIndex = sharedQueueIndex;
+            act.playbackGeneration = sharedGeneration;
+            act.playbackRetryCount = sharedRetryCount;
+            act.lastKnownPlaybackPositionMs = sharedLastPosMs;
+            act.lastRetryStartMs = sharedLastRetryStartMs;
+            act.queue.clear();
+            act.queue.addAll(sharedQueue);
+            act.originalQueue.clear();
+            act.originalQueue.addAll(sharedOriginalQueue);
+            if (sharedArt != null && act.currentQueueIndex >= 0 && act.currentQueueIndex < act.queue.size() && act.artCache != null) {
+                act.artCache.put(act.queue.get(act.currentQueueIndex).id, sharedArt);
+            }
+            if (act.mediaSession != null) {
+                act.attachMediaSessionCallback();
+            }
+        }
+
+        static Notification buildServiceNotification(Context ctx, Song song, boolean playing, Bitmap art) {
+            ensureChannel(ctx);
+            Intent openIntent = new Intent(ctx, MusicPlayer.class);
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+            PendingIntent contentPi = PendingIntent.getActivity(
+                    ctx, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            int iconRes = ctx.getResources().getIdentifier("ic_notification", "drawable", ctx.getPackageName());
+            if (iconRes == 0) {
+                iconRes = android.R.drawable.ic_media_play;
+            }
+
+            PendingIntent prevPi = PendingIntent.getService(
+                    ctx, 1, new Intent(ctx, PlaybackService.class).setAction(ACTION_PREV),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            PendingIntent playPi = PendingIntent.getService(
+                    ctx, 2, new Intent(ctx, PlaybackService.class).setAction(ACTION_PLAY_PAUSE),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            PendingIntent nextPi = PendingIntent.getService(
+                    ctx, 3, new Intent(ctx, PlaybackService.class).setAction(ACTION_NEXT),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            Notification.Builder nb = new Notification.Builder(ctx, CHANNEL_ID)
+                    .setContentTitle(song != null ? song.title : "Músicas")
+                    .setContentText(song != null ? song.artist : "Reprodução em segundo plano")
+                    .setSmallIcon(iconRes)
+                    .setContentIntent(contentPi)
+                    .setOngoing(playing)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .addAction(android.R.drawable.ic_media_previous, "Anterior", prevPi)
+                    .addAction(
+                            playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                            playing ? "Pausar" : "Reproduzir",
+                            playPi)
+                    .addAction(android.R.drawable.ic_media_next, "Próxima", nextPi);
+
+            if (sharedSession != null) {
+                nb.setStyle(new Notification.MediaStyle()
+                        .setMediaSession(sharedSession.getSessionToken())
+                        .setShowActionsInCompactView(0, 1, 2));
+            }
+            if (art != null) {
+                nb.setLargeIcon(art);
+            }
+            return nb.build();
+        }
+
+        static void syncServiceState(Context ctx, Notification notif, boolean keepForeground) {
+            if (ctx == null) return;
+            Context app = ctx.getApplicationContext();
+            appCtx = app;
+            lastNotification = notif;
+            try {
+                if (keepForeground) {
+                    Intent i = new Intent(app, PlaybackService.class);
+                    i.setAction(ACTION_START_FG);
+                    app.startForegroundService(i);
+                } else if (fgActive) {
+                    Intent i = new Intent(app, PlaybackService.class);
+                    i.setAction(ACTION_UPDATE_FG);
+                    app.startService(i);
+                } else if (notif != null) {
+                    if (Build.VERSION.SDK_INT < 33
+                            || app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                        NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.notify(NOTIFICATION_ID, notif);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                try {
+                    if (notif != null && (Build.VERSION.SDK_INT < 33
+                            || app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
+                        NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.notify(NOTIFICATION_ID, notif);
+                        }
+                    }
+                } catch (Exception ignored2) {
+                }
+            }
+        }
+
+        static void stopAndRelease(Context ctx) {
+            cancelBgRetry();
+            releaseWakeLock();
+            if (sharedEngine != null) {
+                NativeAudioEngine old = sharedEngine;
+                sharedEngine = null;
+                old.release();
+            }
+            sharedIsPlaying = false;
+            sharedIsPrepared = false;
+            sharedResumeOnFocusGain = false;
+            bgAbandonFocus();
+            if (sharedSession != null) {
+                try {
+                    sharedSession.setActive(false);
+                    sharedSession.release();
+                } catch (Exception ignored) {
+                }
+                sharedSession = null;
+            }
+            if (ctx != null) {
+                unregisterNoisy(ctx);
+                try {
+                    Intent i = new Intent(ctx.getApplicationContext(), PlaybackService.class);
+                    i.setAction(ACTION_STOP_FG);
+                    ctx.getApplicationContext().startService(i);
+                } catch (Exception ignored) {
+                }
+                try {
+                    NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        nm.cancel(NOTIFICATION_ID);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        static boolean bgRequestFocus() {
+            if (appCtx == null) return false;
+            if (sharedAudioManager == null) {
+                sharedAudioManager = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (sharedAudioManager == null) return false;
+            if (sharedFocusRequest == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build();
+                sharedFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(true)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(bgFocusListener, bgHandler)
+                        .build();
+            }
+            int res = sharedAudioManager.requestAudioFocus(sharedFocusRequest);
+            sharedHasFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            return sharedHasFocus;
+        }
+
+        static void bgAbandonFocus() {
+            if (sharedAudioManager != null && sharedFocusRequest != null) {
+                try {
+                    sharedAudioManager.abandonAudioFocusRequest(sharedFocusRequest);
+                } catch (Exception ignored) {
+                }
+            }
+            sharedHasFocus = false;
+        }
+
+        static void bgUpdateSessionMetadata(Song song, Bitmap art) {
+            if (sharedSession == null || song == null) return;
+            MediaMetadata.Builder mb = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, song.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, song.artist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, song.album)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, song.durationMs);
+            if (art != null) {
+                mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+            }
+            try {
+                sharedSession.setMetadata(mb.build());
+            } catch (Exception ignored) {
+            }
+        }
+
+        static void bgUpdateSessionState() {
+            if (sharedSession == null) return;
+            long pos = 0;
+            if (sharedEngine != null && sharedIsPrepared) {
+                pos = Math.max(0, sharedEngine.getCurrentPositionMs());
+            }
+            long actions = PlaybackState.ACTION_PLAY
+                    | PlaybackState.ACTION_PAUSE
+                    | PlaybackState.ACTION_PLAY_PAUSE
+                    | PlaybackState.ACTION_STOP
+                    | PlaybackState.ACTION_SKIP_TO_NEXT
+                    | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                    | PlaybackState.ACTION_SEEK_TO;
+            int state = sharedIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+            PlaybackState.Builder pb = new PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(state, pos, sharedIsPlaying ? 1.0f : 0.0f);
+            try {
+                sharedSession.setPlaybackState(pb.build());
+            } catch (Exception ignored) {
+            }
+        }
+
+        static void bgUpdateNotification() {
+            if (appCtx == null) return;
+            if (sharedQueueIndex < 0 || sharedQueueIndex >= sharedQueue.size()) return;
+            Song song = sharedQueue.get(sharedQueueIndex);
+            bgUpdateSessionState();
+            Notification notif = buildServiceNotification(appCtx, song, sharedIsPlaying, sharedArt);
+            syncServiceState(appCtx, notif, sharedIsPlaying);
+        }
+
+        static void bgPause(boolean abandonFocus) {
+            cancelBgRetry();
+            if (sharedEngine != null) {
+                sharedEngine.pause();
+            }
+            sharedIsPlaying = false;
+            releaseWakeLock();
+            if (abandonFocus) {
+                bgAbandonFocus();
+            }
+            bgUpdateNotification();
+        }
+
+        static void bgResume() {
+            if (sharedEngine == null || !sharedIsPrepared) return;
+            if (!bgRequestFocus()) {
+                sharedResumeOnFocusGain = true;
+                return;
+            }
+            if (appCtx != null) acquireWakeLock(appCtx);
+            sharedEngine.setVolume(1.0f);
+            sharedEngine.play();
+            sharedIsPlaying = true;
+            bgUpdateNotification();
+        }
+
+        static void bgTogglePlayPause() {
+            if (bgRetryRunnable != null) {
+                cancelBgRetry();
+                sharedIsPlaying = false;
+                releaseWakeLock();
+                bgAbandonFocus();
+                bgUpdateNotification();
+                return;
+            }
+            if (sharedEngine == null) {
+                if (!sharedQueue.isEmpty() && sharedQueueIndex >= 0) {
+                    bgStartCurrentAt(0, false);
+                }
+                return;
+            }
+            if (!sharedIsPrepared) return;
+            if (sharedIsPlaying) {
+                sharedResumeOnFocusGain = false;
+                bgPause(true);
+            } else {
+                bgResume();
+            }
+        }
+
+        static void bgSeekTo(int ms) {
+            if (sharedEngine == null || !sharedIsPrepared) return;
+            int dur = Math.max(0, sharedEngine.getDurationMs());
+            int safeMax = dur > 250 ? dur - 250 : dur;
+            int target = Math.max(0, Math.min(ms, safeMax));
+            sharedLastPosMs = target;
+            sharedEngine.seekTo(target);
+            bgUpdateSessionState();
+        }
+
+        static void bgPlayNext() {
+            if (sharedQueue.isEmpty()) return;
+            cancelBgRetry();
+            sharedRetryCount = 0;
+            sharedLastPosMs = 0;
+            sharedQueueIndex = (sharedQueueIndex + 1) % sharedQueue.size();
+            bgStartCurrentAt(0, false);
+        }
+
+        static void bgPlayPrevious() {
+            if (sharedQueue.isEmpty()) return;
+            if (sharedEngine != null && sharedIsPrepared && sharedEngine.getCurrentPositionMs() > 3000) {
+                bgSeekTo(0);
+                return;
+            }
+            cancelBgRetry();
+            sharedRetryCount = 0;
+            sharedLastPosMs = 0;
+            sharedQueueIndex = (sharedQueueIndex - 1 + sharedQueue.size()) % sharedQueue.size();
+            bgStartCurrentAt(0, false);
+        }
+
+        static void bgStartCurrentAt(int startPositionMs, boolean isRetry) {
+            if (appCtx == null || sharedQueueIndex < 0 || sharedQueueIndex >= sharedQueue.size()) return;
+            cancelBgRetry();
+            sharedGeneration++;
+            final int gen = sharedGeneration;
+            sharedIsPrepared = false;
+            if (sharedEngine != null) {
+                NativeAudioEngine old = sharedEngine;
+                sharedEngine = null;
+                old.release();
+            }
+            final Song song = sharedQueue.get(sharedQueueIndex);
+            if (!isRetry) {
+                sharedArt = null;
+            }
+            sharedResumeOnFocusGain = false;
+            sharedLastRetryStartMs = Math.max(0, startPositionMs);
+            sharedLastPosMs = Math.max(0, startPositionMs);
+
+            sharedEngine = new NativeAudioEngine(
+                    appCtx,
+                    song.uri,
+                    song.durationMs,
+                    gen,
+                    sharedPreciseSeek,
+                    bgHandler,
+                    new EngineListener() {
+                        @Override
+                        public void onPrepared(int g, int durationMs) {
+                            MusicPlayer ui = uiRef;
+                            if (ui != null && !ui.isDestroyedState) {
+                                ui.handleEnginePrepared(g, song, startPositionMs, durationMs);
+                                return;
+                            }
+                            if (g != sharedGeneration || sharedEngine == null) return;
+                            sharedIsPrepared = true;
+                            int dur = Math.max(1, durationMs);
+                            int safeMax = dur > 250 ? dur - 250 : dur;
+                            int safeStart = Math.max(0, Math.min(startPositionMs, safeMax));
+                            if (safeStart > 0) {
+                                sharedEngine.seekTo(safeStart);
+                                sharedLastPosMs = safeStart;
+                            }
+                            if (bgRequestFocus()) {
+                                acquireWakeLock(appCtx);
+                                sharedEngine.setVolume(1.0f);
+                                sharedEngine.play();
+                                sharedIsPlaying = true;
+                            } else {
+                                sharedEngine.pause();
+                                sharedIsPlaying = false;
+                                sharedResumeOnFocusGain = true;
+                            }
+                            bgUpdateSessionMetadata(song, sharedArt);
+                            bgUpdateNotification();
+                        }
+
+                        @Override
+                        public void onSeekComplete(int g, int positionMs) {
+                            MusicPlayer ui = uiRef;
+                            if (ui != null && !ui.isDestroyedState) {
+                                ui.handleEngineSeekComplete(g, positionMs);
+                                return;
+                            }
+                            if (g != sharedGeneration || sharedEngine == null) return;
+                            int dur = Math.max(1, sharedEngine.getDurationMs());
+                            sharedLastPosMs = Math.max(0, Math.min(positionMs, dur));
+                            bgUpdateSessionState();
+                        }
+
+                        @Override
+                        public void onCompleted(int g) {
+                            MusicPlayer ui = uiRef;
+                            if (ui != null && !ui.isDestroyedState) {
+                                ui.handleEngineCompleted(g);
+                                return;
+                            }
+                            if (g != sharedGeneration || sharedEngine == null) return;
+                            sharedRetryCount = 0;
+                            if (sharedIsRepeatOne) {
+                                sharedIsPlaying = true;
+                                sharedLastPosMs = 0;
+                                sharedEngine.seekTo(0);
+                                sharedEngine.play();
+                                bgUpdateNotification();
+                                return;
+                            }
+                            bgPlayNext();
+                        }
+
+                        @Override
+                        public void onError(int g, String message) {
+                            MusicPlayer ui = uiRef;
+                            if (ui != null && !ui.isDestroyedState) {
+                                ui.handleEngineError(g, song, message);
+                                return;
+                            }
+                            if (g != sharedGeneration) return;
+                            int resumePos = sharedLastPosMs;
+                            if (sharedEngine != null) {
+                                resumePos = Math.max(resumePos, sharedEngine.getCurrentPositionMs());
+                            }
+                            int safeMax = song.durationMs > 250 ? (int) (song.durationMs - 250) : Math.max(0, (int) song.durationMs);
+                            resumePos = safeMax > 0 ? Math.max(0, Math.min(resumePos, safeMax)) : 0;
+
+                            sharedGeneration++;
+                            sharedIsPrepared = false;
+                            if (sharedEngine != null) {
+                                NativeAudioEngine old = sharedEngine;
+                                sharedEngine = null;
+                                old.release();
+                            }
+
+                            if (sharedRetryCount < MAX_PLAYBACK_RETRIES) {
+                                sharedRetryCount++;
+                                final int retryPos = resumePos;
+                                final int retryGen = sharedGeneration;
+                                final long retrySongId = song.id;
+                                sharedLastPosMs = retryPos;
+                                bgRetryRunnable = () -> {
+                                    bgRetryRunnable = null;
+                                    if (retryGen != sharedGeneration) return;
+                                    if (sharedQueueIndex < 0 || sharedQueueIndex >= sharedQueue.size()
+                                            || sharedQueue.get(sharedQueueIndex).id != retrySongId) {
+                                        return;
+                                    }
+                                    bgStartCurrentAt(retryPos, true);
+                                };
+                                bgHandler.postDelayed(bgRetryRunnable, RETRY_DELAY_MS);
+                                return;
+                            }
+
+                            sharedRetryCount = 0;
+                            sharedIsPlaying = false;
+                            releaseWakeLock();
+                            bgAbandonFocus();
+                            bgUpdateNotification();
+                        }
+                    }
+            );
+            sharedEngine.start();
+        }
+
+        private void promoteForeground(Notification notif) {
+            Notification n = notif;
+            if (n == null) {
+                Song current = (sharedQueueIndex >= 0 && sharedQueueIndex < sharedQueue.size())
+                        ? sharedQueue.get(sharedQueueIndex) : null;
+                n = buildServiceNotification(this, current, sharedIsPlaying, sharedArt);
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                } else {
+                    startForeground(NOTIFICATION_ID, n);
+                }
+                fgActive = true;
+            } catch (Exception ignored) {
+            }
+        }
+
+        @Override
+        public void onCreate() {
+            super.onCreate();
+            appCtx = getApplicationContext();
+            ensureChannel(appCtx);
+            ensureNoisyReceiver(appCtx);
+        }
+
+        @Override
+        public int onStartCommand(Intent intent, int flags, int startId) {
+            appCtx = getApplicationContext();
+            ensureChannel(appCtx);
+            ensureNoisyReceiver(appCtx);
+            String action = intent != null ? intent.getAction() : null;
+
+            if (ACTION_STOP_FG.equals(action)) {
+                releaseWakeLock();
+                fgActive = false;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+
+            if (ACTION_PREV.equals(action)) {
+                MusicPlayer ui = uiRef;
+                if (ui != null && !ui.isDestroyedState) ui.playPrevious();
+                else bgPlayPrevious();
+            } else if (ACTION_PLAY_PAUSE.equals(action)) {
+                MusicPlayer ui = uiRef;
+                if (ui != null && !ui.isDestroyedState) ui.togglePlayPause();
+                else bgTogglePlayPause();
+            } else if (ACTION_NEXT.equals(action)) {
+                MusicPlayer ui = uiRef;
+                if (ui != null && !ui.isDestroyedState) ui.playNext();
+                else bgPlayNext();
+            }
+
+            if (ACTION_START_FG.equals(action) || sharedIsPlaying || sharedResumeOnFocusGain || bgRetryRunnable != null) {
+                promoteForeground(lastNotification);
+                if (sharedIsPlaying) {
+                    acquireWakeLock(this);
+                }
+                return START_STICKY;
+            }
+
+            if (ACTION_UPDATE_FG.equals(action)) {
+                releaseWakeLock();
+                if (fgActive) {
+                    stopForeground(STOP_FOREGROUND_DETACH);
+                    fgActive = false;
+                }
+                if (lastNotification != null && (Build.VERSION.SDK_INT < 33
+                        || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
+                    try {
+                        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                        if (nm != null) {
+                            nm.notify(NOTIFICATION_ID, lastNotification);
+                        }
+                    } catch (SecurityException ignored) {
+                    }
+                }
+                return START_NOT_STICKY;
+            }
+
+            if (fgActive) {
+                promoteForeground(lastNotification);
+            }
+            return START_NOT_STICKY;
+        }
+
+        @Override
+        public void onTaskRemoved(Intent rootIntent) {
+            if (sharedIsPlaying || sharedResumeOnFocusGain || bgRetryRunnable != null) {
+                promoteForeground(lastNotification);
+                return;
+            }
+            releaseWakeLock();
+            fgActive = false;
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+        }
+
+        @Override
+        public void onDestroy() {
+            releaseWakeLock();
+            fgActive = false;
+            super.onDestroy();
+        }
+
+        @Override
+        public IBinder onBind(Intent intent) {
+            return null;
         }
     }
 
@@ -308,7 +1071,6 @@ public class MusicPlayer extends Activity {
     private AudioFocusRequest audioFocusRequest;
     private boolean hasAudioFocus = false;
     private boolean resumeOnFocusGain = false;
-    private boolean noisyReceiverRegistered = false;
 
     private NativeAudioEngine audioEngine;
     private MediaSession mediaSession;
@@ -423,7 +1185,9 @@ public class MusicPlayer extends Activity {
         }
     };
 
-    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
+    private final AudioManager.OnAudioFocusChangeListener focusChangeListener = this::handleAudioFocusChange;
+
+    private void handleAudioFocusChange(int focusChange) {
         if (isDestroyedState) return;
         switch (focusChange) {
             case AudioManager.AUDIOFOCUS_GAIN:
@@ -450,18 +1214,7 @@ public class MusicPlayer extends Activity {
             default:
                 break;
         }
-    };
-
-    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && isPlaying) {
-                resumeOnFocusGain = false;
-                pausePlaybackInternal(true);
-                showToast("Áudio pausado (saída desconectada)");
-            }
-        }
-    };
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -484,18 +1237,47 @@ public class MusicPlayer extends Activity {
         resolveTheme();
         isLargeScreen = computeIsLargeScreen(getResources().getConfiguration());
 
-        initMediaSession();
+        PlaybackService.appCtx = getApplicationContext();
+        PlaybackService.uiRef = this;
+        notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (PlaybackService.hasLiveSession()) {
+            PlaybackService.restoreToActivity(this);
+        }
+        if (mediaSession == null) {
+            initMediaSession();
+        }
         createNotificationChannel();
-        registerNoisyReceiver();
+        PlaybackService.ensureNoisyReceiver(getApplicationContext());
         buildUi();
         setContentView(rootLayout);
         applySystemBars();
         applySystemInsets();
         syncPlaybackToUi();
+        if (isPlaying) {
+            handler.removeCallbacks(progressTicker);
+            handler.post(progressTicker);
+        }
         checkPermissionsAndLoad();
 
         if (!welcomeSeen) {
             handler.post(this::showWelcomeModal);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        PlaybackService.uiRef = this;
+        if (PlaybackService.sharedEngine != audioEngine || PlaybackService.sharedQueueIndex != currentQueueIndex) {
+            if (PlaybackService.hasLiveSession()) {
+                PlaybackService.restoreToActivity(this);
+                syncPlaybackToUi();
+                if (queueAdapter != null) queueAdapter.notifyDataSetChanged();
+            }
+        }
+        if (isPlaying && isPrepared) {
+            handler.removeCallbacks(progressTicker);
+            handler.post(progressTicker);
         }
     }
 
@@ -515,19 +1297,23 @@ public class MusicPlayer extends Activity {
         isDestroyedState = true;
         handler.removeCallbacks(progressTicker);
         handler.removeCallbacks(hideToastRunnable);
-        unregisterNoisyReceiver();
-        abandonAudioFocus();
-        releaseMediaPlayer();
-        if (mediaSession != null) {
-            try {
-                mediaSession.setActive(false);
-                mediaSession.release();
-            } catch (Exception ignored) {
+        boolean keepAlive = isPlaying || resumeOnFocusGain || pendingRetryRunnable != null || PlaybackService.bgRetryRunnable != null;
+        if (keepAlive) {
+            PlaybackService.syncFromActivity(this);
+            cancelPendingRetry();
+            PlaybackService.uiRef = null;
+            if (currentQueueIndex >= 0 && currentQueueIndex < queue.size()) {
+                Song song = queue.get(currentQueueIndex);
+                Bitmap art = artCache != null ? artCache.get(song.id) : PlaybackService.sharedArt;
+                Notification notif = PlaybackService.buildServiceNotification(getApplicationContext(), song, isPlaying, art);
+                PlaybackService.syncServiceState(getApplicationContext(), notif, true);
             }
+        } else {
+            PlaybackService.uiRef = null;
+            cancelPendingRetry();
+            releaseMediaPlayer();
+            PlaybackService.stopAndRelease(getApplicationContext());
             mediaSession = null;
-        }
-        if (notificationManager != null) {
-            notificationManager.cancel(NOTIFICATION_ID);
         }
         executor.shutdownNow();
         super.onDestroy();
@@ -1446,7 +2232,7 @@ public class MusicPlayer extends Activity {
             }
         } catch (Exception ignored) {
         }
-        return "# Changelog\n\n## 4.2.0 - 2026-12-31 - 10:35: 3 mudanças (0 bugs corrigidos)\n- Página web convertida para um único arquivo index.html (sem React)\n- Diretório src/ removido\n- GitHub Pages envia apenas index.html e .nojekyll\n";
+        return "# Changelog\n\n## 4.3.0 - 2026-12-31 - 10:42: 4 mudanças (1 bug corrigido)\n- Serviço em primeiro plano (mediaPlayback) para impedir que o sistema feche a reprodução em segundo plano ou com tela bloqueada\n- Controles de notificação e MediaSession continuam funcionando mesmo após fechar a interface\n- WakeLock estendido para reprodução contínua de faixas e playlists longas\n";
     }
 
     private void buildSettingsPane() {
@@ -3882,55 +4668,17 @@ public class MusicPlayer extends Activity {
         });
     }
 
-    private void registerNoisyReceiver() {
-        if (noisyReceiverRegistered) return;
-        try {
-            IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-            } else {
-                registerReceiver(noisyReceiver, filter);
-            }
-            noisyReceiverRegistered = true;
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void unregisterNoisyReceiver() {
-        if (!noisyReceiverRegistered) return;
-        try {
-            unregisterReceiver(noisyReceiver);
-        } catch (Exception ignored) {
-        }
-        noisyReceiverRegistered = false;
-    }
-
     private boolean requestAudioFocus() {
-        if (audioManager == null) return false;
-        if (audioFocusRequest == null) {
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build();
-            audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .setAcceptsDelayedFocusGain(true)
-                    .setWillPauseWhenDucked(false)
-                    .setOnAudioFocusChangeListener(focusChangeListener, handler)
-                    .build();
-        }
-        int res = audioManager.requestAudioFocus(audioFocusRequest);
-        hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-        return hasAudioFocus;
+        PlaybackService.appCtx = getApplicationContext();
+        PlaybackService.sharedAudioManager = audioManager;
+        boolean granted = PlaybackService.bgRequestFocus();
+        audioFocusRequest = PlaybackService.sharedFocusRequest;
+        hasAudioFocus = granted;
+        return granted;
     }
 
     private void abandonAudioFocus() {
-        if (audioManager != null && audioFocusRequest != null) {
-            try {
-                audioManager.abandonAudioFocusRequest(audioFocusRequest);
-            } catch (Exception ignored) {
-            }
-        }
+        PlaybackService.bgAbandonFocus();
         hasAudioFocus = false;
     }
 
@@ -4096,12 +4844,12 @@ public class MusicPlayer extends Activity {
                 if (wakeLock == null) {
                     PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
                     if (pm != null) {
-                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MusicPlayer:AudioEngine");
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Músicas:AudioEngine");
                         wakeLock.setReferenceCounted(false);
                     }
                 }
                 if (wakeLock != null && !wakeLock.isHeld()) {
-                    wakeLock.acquire(10 * 60 * 1000L);
+                    wakeLock.acquire(60 * 60 * 1000L);
                 }
             } catch (Exception ignored) {
             }
@@ -4703,6 +5451,7 @@ public class MusicPlayer extends Activity {
         resumeOnFocusGain = false;
         lastRetryStartMs = Math.max(0, startPositionMs);
         lastKnownPlaybackPositionMs = Math.max(0, startPositionMs);
+        PlaybackService.syncFromActivity(this);
 
         audioEngine = new NativeAudioEngine(
                 this,
@@ -4714,111 +5463,47 @@ public class MusicPlayer extends Activity {
                 new EngineListener() {
                     @Override
                     public void onPrepared(int g, int durationMs) {
-                        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
-                        isPrepared = true;
-                        int dur = Math.max(1, durationMs);
-                        int safeMax = dur > 250 ? dur - 250 : dur;
-                        int safeStart = Math.max(0, Math.min(startPositionMs, safeMax));
-                        fullSeekBar.setMax(dur);
-                        fullSeekBar.setProgress(safeStart);
-                        fullTotal.setText(formatDuration(durationMs));
-                        fullElapsed.setText(formatDuration(safeStart));
-                        if (safeStart > 0) {
-                            audioEngine.seekTo(safeStart);
-                            lastKnownPlaybackPositionMs = safeStart;
-                            updateMiniProgressBar(safeStart, dur);
+                        if (isDestroyedState) {
+                            PlaybackService.syncFromActivity(MusicPlayer.this);
+                            return;
                         }
-                        if (requestAudioFocus()) {
-                            audioEngine.setVolume(1.0f);
-                            audioEngine.play();
-                            isPlaying = true;
-                        } else {
-                            audioEngine.pause();
-                            isPlaying = false;
-                            resumeOnFocusGain = true;
-                        }
-                        updatePlayIcons();
-                        updateMediaSessionMetadata(song, artCache.get(song.id));
-                        updateNotification();
-                        handler.removeCallbacks(progressTicker);
-                        handler.post(progressTicker);
+                        handleEnginePrepared(g, song, startPositionMs, durationMs);
                     }
 
                     @Override
                     public void onSeekComplete(int g, int positionMs) {
-                        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
-                        if (!isSeeking) {
-                            int dur = Math.max(1, audioEngine.getDurationMs());
-                            int pos = clampPosition(positionMs, dur);
-                            lastKnownPlaybackPositionMs = pos;
-                            fullSeekBar.setProgress(pos);
-                            fullElapsed.setText(formatDuration(pos));
-                            updateMiniProgressBar(pos, dur);
-                        }
-                        updateMediaSessionState();
+                        if (isDestroyedState) return;
+                        handleEngineSeekComplete(g, positionMs);
                     }
 
                     @Override
                     public void onCompleted(int g) {
-                        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
-                        if (isSeeking) return;
-                        playbackRetryCount = 0;
-                        if (isRepeatOne) {
-                            isPlaying = true;
-                            lastKnownPlaybackPositionMs = 0;
-                            audioEngine.seekTo(0);
-                            audioEngine.play();
-                            updatePlayIcons();
+                        if (isDestroyedState) {
+                            PlaybackService.bgPlayNext();
                             return;
                         }
-                        playNext();
+                        handleEngineCompleted(g);
                     }
 
                     @Override
                     public void onError(int g, String message) {
-                        if (isDestroyedState || g != playbackGeneration) return;
-                        int resumePos = lastKnownPlaybackPositionMs;
-                        if (audioEngine != null) {
-                            resumePos = Math.max(resumePos, audioEngine.getCurrentPositionMs());
-                        }
-                        int safeMax = song.durationMs > 250 ? (int) (song.durationMs - 250) : Math.max(0, (int) song.durationMs);
-                        resumePos = safeMax > 0 ? Math.max(0, Math.min(resumePos, safeMax)) : 0;
-
-                        playbackGeneration++;
-                        isPrepared = false;
-                        if (audioEngine != null) {
-                            NativeAudioEngine old = audioEngine;
-                            audioEngine = null;
-                            old.release();
-                        }
-
-                        if (playbackRetryCount < MAX_PLAYBACK_RETRIES) {
-                            playbackRetryCount++;
-                            final int retryPos = resumePos;
-                            final int retryGen = playbackGeneration;
-                            final long retrySongId = song.id;
-                            lastKnownPlaybackPositionMs = retryPos;
-                            pendingRetryRunnable = () -> {
-                                pendingRetryRunnable = null;
-                                if (isDestroyedState || retryGen != playbackGeneration) return;
-                                if (currentQueueIndex < 0 || currentQueueIndex >= queue.size()
-                                        || queue.get(currentQueueIndex).id != retrySongId) {
-                                    return;
-                                }
-                                startCurrentSongAt(retryPos, true);
-                            };
-                            handler.postDelayed(pendingRetryRunnable, RETRY_DELAY_MS);
+                        if (isDestroyedState) {
+                            PlaybackService.sharedRetryCount = playbackRetryCount;
+                            PlaybackService.sharedLastPosMs = lastKnownPlaybackPositionMs;
+                            PlaybackService.sharedEngine = audioEngine;
+                            if (PlaybackService.sharedRetryCount < MAX_PLAYBACK_RETRIES) {
+                                PlaybackService.sharedRetryCount++;
+                                PlaybackService.bgStartCurrentAt(PlaybackService.sharedLastPosMs, true);
+                            } else {
+                                PlaybackService.bgPause(true);
+                            }
                             return;
                         }
-
-                        playbackRetryCount = 0;
-                        isPlaying = false;
-                        abandonAudioFocus();
-                        updatePlayIcons();
-                        showToast(message != null && !message.isEmpty() ? message : "Erro na reprodução");
+                        handleEngineError(g, song, message);
                     }
                 }
         );
+        PlaybackService.sharedEngine = audioEngine;
         audioEngine.start();
 
         if (!isRetry) {
@@ -4827,6 +5512,120 @@ public class MusicPlayer extends Activity {
                 queueAdapter.notifyDataSetChanged();
             }
         }
+    }
+
+    private void handleEnginePrepared(int g, Song song, int startPositionMs, int durationMs) {
+        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
+        isPrepared = true;
+        int dur = Math.max(1, durationMs);
+        int safeMax = dur > 250 ? dur - 250 : dur;
+        int safeStart = Math.max(0, Math.min(startPositionMs, safeMax));
+        fullSeekBar.setMax(dur);
+        fullSeekBar.setProgress(safeStart);
+        fullTotal.setText(formatDuration(durationMs));
+        fullElapsed.setText(formatDuration(safeStart));
+        if (safeStart > 0) {
+            audioEngine.seekTo(safeStart);
+            lastKnownPlaybackPositionMs = safeStart;
+            updateMiniProgressBar(safeStart, dur);
+        }
+        if (requestAudioFocus()) {
+            audioEngine.setVolume(1.0f);
+            audioEngine.play();
+            isPlaying = true;
+        } else {
+            audioEngine.pause();
+            isPlaying = false;
+            resumeOnFocusGain = true;
+        }
+        PlaybackService.syncFromActivity(this);
+        updatePlayIcons();
+        updateMediaSessionMetadata(song, artCache.get(song.id));
+        updateNotification();
+        handler.removeCallbacks(progressTicker);
+        handler.post(progressTicker);
+    }
+
+    private void handleEngineSeekComplete(int g, int positionMs) {
+        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
+        if (!isSeeking) {
+            int dur = Math.max(1, audioEngine.getDurationMs());
+            int pos = clampPosition(positionMs, dur);
+            lastKnownPlaybackPositionMs = pos;
+            PlaybackService.sharedLastPosMs = pos;
+            fullSeekBar.setProgress(pos);
+            fullElapsed.setText(formatDuration(pos));
+            updateMiniProgressBar(pos, dur);
+        }
+        updateMediaSessionState();
+    }
+
+    private void handleEngineCompleted(int g) {
+        if (isDestroyedState || g != playbackGeneration || audioEngine == null) return;
+        if (isSeeking) return;
+        playbackRetryCount = 0;
+        if (isRepeatOne) {
+            isPlaying = true;
+            lastKnownPlaybackPositionMs = 0;
+            audioEngine.seekTo(0);
+            audioEngine.play();
+            PlaybackService.syncFromActivity(this);
+            updatePlayIcons();
+            return;
+        }
+        playNext();
+    }
+
+    private void handleEngineError(int g, Song song, String message) {
+        if (isDestroyedState || g != playbackGeneration) return;
+        int resumePos = lastKnownPlaybackPositionMs;
+        if (audioEngine != null) {
+            resumePos = Math.max(resumePos, audioEngine.getCurrentPositionMs());
+        }
+        int safeMax = song.durationMs > 250 ? (int) (song.durationMs - 250) : Math.max(0, (int) song.durationMs);
+        resumePos = safeMax > 0 ? Math.max(0, Math.min(resumePos, safeMax)) : 0;
+
+        playbackGeneration++;
+        isPrepared = false;
+        if (audioEngine != null) {
+            NativeAudioEngine old = audioEngine;
+            audioEngine = null;
+            old.release();
+        }
+        PlaybackService.syncFromActivity(this);
+
+        if (playbackRetryCount < MAX_PLAYBACK_RETRIES) {
+            playbackRetryCount++;
+            final int retryPos = resumePos;
+            final int retryGen = playbackGeneration;
+            final long retrySongId = song.id;
+            lastKnownPlaybackPositionMs = retryPos;
+            PlaybackService.sharedRetryCount = playbackRetryCount;
+            PlaybackService.sharedLastPosMs = retryPos;
+            pendingRetryRunnable = () -> {
+                pendingRetryRunnable = null;
+                if (isDestroyedState) {
+                    PlaybackService.bgStartCurrentAt(retryPos, true);
+                    return;
+                }
+                if (retryGen != playbackGeneration) return;
+                if (currentQueueIndex < 0 || currentQueueIndex >= queue.size()
+                        || queue.get(currentQueueIndex).id != retrySongId) {
+                    return;
+                }
+                startCurrentSongAt(retryPos, true);
+            };
+            handler.postDelayed(pendingRetryRunnable, RETRY_DELAY_MS);
+            return;
+        }
+
+        playbackRetryCount = 0;
+        isPlaying = false;
+        PlaybackService.releaseWakeLock();
+        abandonAudioFocus();
+        PlaybackService.syncFromActivity(this);
+        updatePlayIcons();
+        showToast(message != null && !message.isEmpty() ? message : "Erro na reprodução");
     }
 
     private int clampPosition(int pos, int dur) {
@@ -5234,71 +6033,91 @@ public class MusicPlayer extends Activity {
 
     private void initMediaSession() {
         notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        mediaSession = new MediaSession(this, "MusicPlayerSession");
+        mediaSession = new MediaSession(getApplicationContext(), "MusicPlayerSession");
+        PlaybackService.sharedSession = mediaSession;
+        attachMediaSessionCallback();
+        mediaSession.setActive(true);
+    }
+
+    private void attachMediaSessionCallback() {
+        if (mediaSession == null) return;
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
-                handler.post(() -> {
-                    if (!isDestroyedState && !isPlaying) {
-                        resumePlaybackInternal();
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState) {
+                        if (!ui.isPlaying) ui.resumePlaybackInternal();
+                    } else if (!PlaybackService.sharedIsPlaying) {
+                        PlaybackService.bgResume();
                     }
                 });
             }
 
             @Override
             public void onPause() {
-                handler.post(() -> {
-                    if (!isDestroyedState && isPlaying) {
-                        resumeOnFocusGain = false;
-                        pausePlaybackInternal(true);
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState) {
+                        if (ui.isPlaying) {
+                            ui.resumeOnFocusGain = false;
+                            ui.pausePlaybackInternal(true);
+                        }
+                    } else if (PlaybackService.sharedIsPlaying) {
+                        PlaybackService.sharedResumeOnFocusGain = false;
+                        PlaybackService.bgPause(true);
                     }
                 });
             }
 
             @Override
             public void onStop() {
-                handler.post(() -> {
-                    if (!isDestroyedState) {
-                        resumeOnFocusGain = false;
-                        pausePlaybackInternal(true);
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState) {
+                        ui.resumeOnFocusGain = false;
+                        ui.pausePlaybackInternal(true);
+                    } else {
+                        PlaybackService.sharedResumeOnFocusGain = false;
+                        PlaybackService.bgPause(true);
                     }
                 });
             }
 
             @Override
             public void onSkipToNext() {
-                handler.post(() -> {
-                    if (!isDestroyedState) playNext();
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState) ui.playNext();
+                    else PlaybackService.bgPlayNext();
                 });
             }
 
             @Override
             public void onSkipToPrevious() {
-                handler.post(() -> {
-                    if (!isDestroyedState) playPrevious();
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState) ui.playPrevious();
+                    else PlaybackService.bgPlayPrevious();
                 });
             }
 
             @Override
             public void onSeekTo(long pos) {
-                handler.post(() -> {
-                    if (!isDestroyedState && isPrepared) {
-                        requestSeek((int) pos);
+                PlaybackService.bgHandler.post(() -> {
+                    MusicPlayer ui = PlaybackService.uiRef;
+                    if (ui != null && !ui.isDestroyedState && ui.isPrepared) {
+                        ui.requestSeek((int) pos);
+                    } else if (PlaybackService.sharedIsPrepared) {
+                        PlaybackService.bgSeekTo((int) pos);
                     }
                 });
             }
         });
-        mediaSession.setActive(true);
     }
 
     private void createNotificationChannel() {
-        if (notificationManager != null) {
-            NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID, "Reprodução de Música", NotificationManager.IMPORTANCE_LOW);
-            ch.setShowBadge(false);
-            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            notificationManager.createNotificationChannel(ch);
-        }
+        PlaybackService.ensureChannel(this);
     }
 
     private void updateMediaSessionMetadata(Song song, Bitmap art) {
@@ -5340,61 +6159,15 @@ public class MusicPlayer extends Activity {
         }
     }
 
-    private PendingIntent actionPendingIntent(String action, int reqCode) {
-        Intent i = new Intent(this, MusicPlayer.class);
-        i.setAction(action);
-        i.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getActivity(this, reqCode, i, flags);
-    }
-
     private void updateNotification() {
-        if (notificationManager == null || mediaSession == null) return;
+        if (mediaSession == null) return;
         if (currentQueueIndex < 0 || currentQueueIndex >= queue.size()) return;
         Song song = queue.get(currentQueueIndex);
+        PlaybackService.syncFromActivity(this);
         updateMediaSessionState();
-
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-
-        Intent openIntent = new Intent(this, MusicPlayer.class);
-        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent contentPi = PendingIntent.getActivity(
-                this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        int iconRes = getResources().getIdentifier("ic_notification", "drawable", getPackageName());
-        if (iconRes == 0) {
-            iconRes = android.R.drawable.ic_media_play;
-        }
-
-        Notification.Builder nb = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle(song.title)
-                .setContentText(song.artist)
-                .setSmallIcon(iconRes)
-                .setContentIntent(contentPi)
-                .setOngoing(isPlaying)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .addAction(android.R.drawable.ic_media_previous, "Anterior", actionPendingIntent(ACTION_PREV, 1))
-                .addAction(
-                        isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                        isPlaying ? "Pausar" : "Reproduzir",
-                        actionPendingIntent(ACTION_PLAY_PAUSE, 2))
-                .addAction(android.R.drawable.ic_media_next, "Próxima", actionPendingIntent(ACTION_NEXT, 3))
-                .setStyle(new Notification.MediaStyle()
-                        .setMediaSession(mediaSession.getSessionToken())
-                        .setShowActionsInCompactView(0, 1, 2));
-
-        Bitmap art = artCache.get(song.id);
-        if (art != null) {
-            nb.setLargeIcon(art);
-        }
-
-        try {
-            notificationManager.notify(NOTIFICATION_ID, nb.build());
-        } catch (SecurityException ignored) {
-        }
+        Bitmap art = artCache != null ? artCache.get(song.id) : PlaybackService.sharedArt;
+        Notification notif = PlaybackService.buildServiceNotification(getApplicationContext(), song, isPlaying, art);
+        PlaybackService.syncServiceState(getApplicationContext(), notif, isPlaying || resumeOnFocusGain);
     }
 
     @Override
