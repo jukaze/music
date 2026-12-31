@@ -1,11 +1,40 @@
-<div align="center">
+# Músicas
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Player de música nativo para Android em Java puro (`android.*`), sem Gradle, sem Kotlin, sem WebView e sem bibliotecas externas.
 
-  <h1>Built with AI Studio</h2>
+## Recursos
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- Motor de áudio nativo com `MediaExtractor` + `MediaCodec` + `AudioTrack` (`WRITE_NON_BLOCKING`)
+- Recuperação silenciosa em erros de reprodução (até 3 tentativas a partir do ponto da falha)
+- Gerenciamento completo de `AudioFocus` e pausa automática ao desconectar fones/Bluetooth
+- Playlists no formato `.m3u` (criação, edição, importação/exportação via SAF e listagem em **Reprodução** no painel lateral)
+- Interface customizada do zero no tema **Monokai Pro** (Automático, Claro ou Escuro + 6 cores de destaque)
+- Menu hambúrguer no celular e barra lateral fixa em telas grandes (`>= 600dp`), com **Configurações** sempre na última posição
+- Backup automático nativo do Android (`BackupAgent` + Auto Backup)
+- Portabilidade JSON (v3) disponível na página de Configurações
+- Visualizador integrado do `CHANGELOG.md`
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Compilação (Debian 12+)
 
-</div>
+Na raiz do projeto, execute:
+
+```bash
+make
+```
+
+O `Makefile` baixa automaticamente o Eclipse Temurin JDK 17 portátil e o Android SDK 35 mínimo em `.build/`, compila com `aapt2`, `javac`, `d8`, `zipalign` e `apksigner`, e gera o APK em `.build/out/`.
+
+Outros comandos úteis:
+
+- `make release` — compila o APK de release (aceita `KEYSTORE`, `KEY_ALIAS`, `STORE_PASS` e `KEY_PASS`)
+- `make install` — instala o APK debug via `adb`
+- `make clean` — limpa saídas de compilação
+- `make distclean` — remove toda a pasta `.build/`
+
+## Página de download
+
+A página web é um único arquivo `index.html` escrito em HTML, CSS e JavaScript puros (sem React ou frameworks externos), publicado automaticamente pelo workflow `.github/workflows/build.yml` no GitHub Pages com apenas `index.html` e `.nojekyll`. Ela busca automaticamente o APK mais recente, o `.zip` da release atual e o link do repositório no GitHub.
+
+## Licença
+
+Este projeto é disponibilizado em **domínio público** sob os termos da licença [Unlicense](./LICENSE).
