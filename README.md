@@ -26,6 +26,7 @@ O `Makefile` baixa automaticamente o Eclipse Temurin JDK 17 portátil e o Androi
 
 Outros comandos úteis:
 
+- `make help` — lista os comandos disponíveis
 - `make release` — compila o APK de release (aceita `KEYSTORE`, `KEY_ALIAS`, `STORE_PASS` e `KEY_PASS`)
 - `make install` — instala o APK debug via `adb`
 - `make clean` — limpa saídas de compilação
