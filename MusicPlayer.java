@@ -160,7 +160,7 @@ public class MusicPlayer extends Activity {
     private static final String ACTION_UPDATE_FG = "com.tukain.musicplayer.ACTION_UPDATE_FG";
     private static final String ACTION_STOP_FG = "com.tukain.musicplayer.ACTION_STOP_FG";
 
-    private static final String APP_VERSION = "4.3.1";
+    private static final String APP_VERSION = "4.3.2";
     private static final int MAX_PLAYBACK_RETRIES = 3;
     private static final long RETRY_DELAY_MS = 350L;
     private static final int[] ACCENT_COLORS = {
@@ -1050,7 +1050,7 @@ public class MusicPlayer extends Activity {
     private int accentIndex = 0;
     private int sortMode = SORT_TITLE;
     private boolean preciseSeek = false;
-    private boolean showFileInfo = true;
+    private boolean showFileInfo = false;
     private boolean welcomeSeen = false;
     private int currentPage = PAGE_LIBRARY;
     private boolean isLargeScreen = false;
@@ -1128,16 +1128,21 @@ public class MusicPlayer extends Activity {
 
     private FrameLayout fullPlayerOverlay;
     private LinearLayout fullPlayerCard;
+    private View fullPlayerTopSpacer;
+    private View fullPlayerMidSpacer;
+    private View fullPlayerBottomSpacer;
     private ImageView fullArt;
     private TextView fullTitle;
     private TextView fullArtist;
     private SeekBar fullSeekBar;
     private TextView fullElapsed;
     private TextView fullTotal;
+    private LinearLayout fullControlsRow;
     private IconView fullPlayBtn;
     private IconView fullFavBtn;
     private IconView fullRepeatBtn;
     private IconView fullShuffleQueueBtn;
+    private LinearLayout fullQueueBtn;
     private LinearLayout fileInfoContainer;
     private TextView pillCodec;
     private TextView pillContainer;
@@ -1331,7 +1336,7 @@ public class MusicPlayer extends Activity {
         }
         sortMode = prefs.getInt(KEY_SORT_MODE, SORT_TITLE);
         preciseSeek = prefs.getBoolean(KEY_PRECISE_SEEK, false);
-        showFileInfo = prefs.getBoolean(KEY_SHOW_FILE_INFO, true);
+        showFileInfo = prefs.getBoolean(KEY_SHOW_FILE_INFO, false);
         isRepeatOne = prefs.getBoolean(KEY_REPEAT_ONE, false);
         welcomeSeen = prefs.getBoolean(KEY_WELCOME_SEEN, false);
         favoriteIds.clear();
@@ -2232,7 +2237,7 @@ public class MusicPlayer extends Activity {
             }
         } catch (Exception ignored) {
         }
-        return "# Changelog\n\n## 4.3.1 - 2026-12-31 - 12:11: 2 mudanças (0 bugs corrigidos)\n- Removido o segundo fundo (#2D2A2E) atrás da nota musical, mantendo apenas o fundo escuro (#19181A)\n- Nova logo aplicada no app Android, no favicon e na página de download\n";
+        return "# Changelog\n\n## 4.3.2 - 2026-12-31 - 18:50: 3 mudanças (0 bugs corrigidos)\n- Informações do arquivo de música ocultas por padrão no player\n- Adicionado marcador nas configurações para habilitar ou ocultar as informações do arquivo\n- Espaço liberado aproveitado no player com capa de álbum maior e controles posicionados mais abaixo\n";
     }
 
     private void buildSettingsPane() {
@@ -2325,15 +2330,17 @@ public class MusicPlayer extends Activity {
         ));
 
         col.addView(settingCheckboxRow(
-                "Mostrar detalhes técnicos",
-                "Exibe codec, contêiner, bitrate e tamanho no player",
+                "Mostrar informações do arquivo",
+                "Exibe codec, contêiner, bitrate e tamanho da música no player",
                 showFileInfo,
                 checked -> {
                     showFileInfo = checked;
                     savePreferencesAndNotifyBackup();
-                    if (fileInfoContainer != null) {
-                        fileInfoContainer.setVisibility(checked ? View.VISIBLE : View.GONE);
+                    applyFullPlayerFileInfoLayout();
+                    if (checked && currentQueueIndex >= 0 && currentQueueIndex < queue.size()) {
+                        updateFileInfoPills(queue.get(currentQueueIndex));
                     }
+                    showToast(checked ? "Informações do arquivo ativadas" : "Informações do arquivo ocultadas");
                 }
         ));
 
@@ -3663,7 +3670,10 @@ public class MusicPlayer extends Activity {
                     if (sm >= SORT_TITLE && sm <= SORT_DURATION_ASC) sortMode = sm;
                 }
                 if (s.has("preciseSeek")) preciseSeek = s.getBoolean("preciseSeek");
-                if (s.has("showFileInfo")) showFileInfo = s.getBoolean("showFileInfo");
+                if (s.has("showFileInfo")) {
+                    showFileInfo = s.getBoolean("showFileInfo");
+                    applyFullPlayerFileInfoLayout();
+                }
                 if (s.has("repeatOne")) isRepeatOne = s.getBoolean("repeatOne");
             }
             if (replace) {
@@ -4228,16 +4238,14 @@ public class MusicPlayer extends Activity {
         fullPlayerCard.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        fullPlayerCard.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.4f));
+        fullPlayerTopSpacer = new View(this);
+        fullPlayerCard.addView(fullPlayerTopSpacer, new LinearLayout.LayoutParams(1, 0, 0.55f));
 
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int screenH = getResources().getDisplayMetrics().heightPixels;
-        int artSize = Math.min(Math.min(screenW - dp(56), screenH / 3), dp(340));
         fullArt = new ImageView(this);
         fullArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
         fullArt.setBackground(roundBg(theme.surfaceAlt, 24, theme.border, 1));
         fullArt.setClipToOutline(true);
-        fullPlayerCard.addView(fullArt, new LinearLayout.LayoutParams(artSize, artSize));
+        fullPlayerCard.addView(fullArt, new LinearLayout.LayoutParams(dp(260), dp(260)));
 
         fullTitle = new TextView(this);
         fullTitle.setTextColor(theme.text);
@@ -4248,7 +4256,7 @@ public class MusicPlayer extends Activity {
         fullTitle.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tLp.topMargin = dp(22);
+        tLp.topMargin = dp(24);
         fullPlayerCard.addView(fullTitle, tLp);
 
         fullArtist = new TextView(this);
@@ -4270,7 +4278,7 @@ public class MusicPlayer extends Activity {
         fullSeekBar.setProgressDrawable(new ThickProgressDrawable(theme.surfaceAlt, theme.accent));
         LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        skLp.topMargin = dp(18);
+        skLp.topMargin = dp(22);
         fullSeekBar.setOnTouchListener((v, ev) -> {
             if (ev.getActionMasked() == MotionEvent.ACTION_DOWN
                     || ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
@@ -4326,19 +4334,19 @@ public class MusicPlayer extends Activity {
         fullPlayerCard.addView(timesRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.HORIZONTAL);
-        controls.setGravity(Gravity.CENTER);
+        fullControlsRow = new LinearLayout(this);
+        fullControlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        fullControlsRow.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cLp.topMargin = dp(20);
+        cLp.topMargin = dp(22);
 
         IconView prev = new IconView(this, IconView.TYPE_PREV, theme.text);
         prev.setBackground(roundBg(theme.surfaceAlt, 20, theme.border, 1));
         prev.setPadding(dp(16), dp(16), dp(16), dp(16));
         prev.setOnClickListener(v -> playPrevious());
         addPressBounce(prev);
-        controls.addView(prev, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        fullControlsRow.addView(prev, new LinearLayout.LayoutParams(dp(60), dp(60)));
 
         FrameLayout playWrap = new FrameLayout(this);
         playWrap.setBackground(roundBg(theme.accent, 26, 0, 0));
@@ -4349,16 +4357,16 @@ public class MusicPlayer extends Activity {
         addPressBounce(playWrap);
         LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(84), dp(72));
         pLp.setMargins(dp(20), 0, dp(20), 0);
-        controls.addView(playWrap, pLp);
+        fullControlsRow.addView(playWrap, pLp);
 
         IconView next = new IconView(this, IconView.TYPE_NEXT, theme.text);
         next.setBackground(roundBg(theme.surfaceAlt, 20, theme.border, 1));
         next.setPadding(dp(16), dp(16), dp(16), dp(16));
         next.setOnClickListener(v -> playNext());
         addPressBounce(next);
-        controls.addView(next, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        fullControlsRow.addView(next, new LinearLayout.LayoutParams(dp(60), dp(60)));
 
-        fullPlayerCard.addView(controls, cLp);
+        fullPlayerCard.addView(fullControlsRow, cLp);
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -4387,30 +4395,32 @@ public class MusicPlayer extends Activity {
         updateRepeatButtonUi();
         updateShuffleButtonUi();
 
-        fullPlayerCard.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.35f));
+        fullPlayerMidSpacer = new View(this);
+        fullPlayerCard.addView(fullPlayerMidSpacer, new LinearLayout.LayoutParams(1, 0, 0.30f));
 
-        LinearLayout queueBtn = new LinearLayout(this);
-        queueBtn.setOrientation(LinearLayout.HORIZONTAL);
-        queueBtn.setGravity(Gravity.CENTER);
-        queueBtn.setBackground(roundBg(theme.surface, 20, theme.border, 1));
-        queueBtn.setPadding(dp(20), dp(10), dp(20), dp(10));
+        fullQueueBtn = new LinearLayout(this);
+        fullQueueBtn.setOrientation(LinearLayout.HORIZONTAL);
+        fullQueueBtn.setGravity(Gravity.CENTER);
+        fullQueueBtn.setBackground(roundBg(theme.surface, 20, theme.border, 1));
+        fullQueueBtn.setPadding(dp(20), dp(10), dp(20), dp(10));
         IconView qIcon = new IconView(this, IconView.TYPE_QUEUE, theme.text);
-        queueBtn.addView(qIcon, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        fullQueueBtn.addView(qIcon, new LinearLayout.LayoutParams(dp(18), dp(18)));
         TextView qText = new TextView(this);
         qText.setText("Fila");
         qText.setTextColor(theme.text);
         qText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         qText.setTypeface(null, Typeface.BOLD);
         qText.setPadding(dp(8), 0, 0, 0);
-        queueBtn.addView(qText);
-        queueBtn.setOnClickListener(v -> openQueue());
-        addPressBounce(queueBtn);
+        fullQueueBtn.addView(qText);
+        fullQueueBtn.setOnClickListener(v -> openQueue());
+        addPressBounce(fullQueueBtn);
         LinearLayout.LayoutParams qbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qbLp.bottomMargin = dp(12);
-        fullPlayerCard.addView(queueBtn, qbLp);
+        qbLp.bottomMargin = dp(6);
+        fullPlayerCard.addView(fullQueueBtn, qbLp);
 
-        fullPlayerCard.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 0.2f));
+        fullPlayerBottomSpacer = new View(this);
+        fullPlayerCard.addView(fullPlayerBottomSpacer, new LinearLayout.LayoutParams(1, 0, 0.2f));
 
         fileInfoContainer = new LinearLayout(this);
         fileInfoContainer.setOrientation(LinearLayout.HORIZONTAL);
@@ -4431,6 +4441,8 @@ public class MusicPlayer extends Activity {
         infoLp.gravity = Gravity.CENTER_HORIZONTAL;
         infoLp.bottomMargin = dp(8);
         fullPlayerCard.addView(fileInfoContainer, infoLp);
+
+        applyFullPlayerFileInfoLayout();
 
         fullPlayerOverlay.setOnTouchListener((v, event) -> {
             switch (event.getActionMasked()) {
@@ -4461,6 +4473,62 @@ public class MusicPlayer extends Activity {
                     return false;
             }
         });
+    }
+
+    private void applyFullPlayerFileInfoLayout() {
+        if (fullPlayerCard == null) return;
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        int artSize;
+        if (showFileInfo) {
+            int maxSafe = Math.max(dp(120), screenH - dp(505));
+            artSize = Math.min(Math.min(Math.min(screenW - dp(56), screenH / 3), dp(340)), maxSafe);
+        } else {
+            int maxSafe = Math.max(dp(136), screenH - dp(470));
+            artSize = Math.min(Math.min(Math.min(screenW - dp(44), Math.round(screenH * 0.37f)), dp(376)), maxSafe);
+        }
+        if (fullArt != null && fullArt.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams artLp = (LinearLayout.LayoutParams) fullArt.getLayoutParams();
+            artLp.width = artSize;
+            artLp.height = artSize;
+            fullArt.setLayoutParams(artLp);
+        }
+        if (fullPlayerTopSpacer != null && fullPlayerTopSpacer.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullPlayerTopSpacer.getLayoutParams();
+            lp.weight = showFileInfo ? 0.4f : 0.55f;
+            fullPlayerTopSpacer.setLayoutParams(lp);
+        }
+        if (fullTitle != null && fullTitle.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullTitle.getLayoutParams();
+            lp.topMargin = showFileInfo ? dp(22) : dp(24);
+            fullTitle.setLayoutParams(lp);
+        }
+        if (fullSeekBar != null && fullSeekBar.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullSeekBar.getLayoutParams();
+            lp.topMargin = showFileInfo ? dp(18) : dp(22);
+            fullSeekBar.setLayoutParams(lp);
+        }
+        if (fullControlsRow != null && fullControlsRow.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullControlsRow.getLayoutParams();
+            lp.topMargin = showFileInfo ? dp(20) : dp(22);
+            fullControlsRow.setLayoutParams(lp);
+        }
+        if (fullPlayerMidSpacer != null && fullPlayerMidSpacer.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullPlayerMidSpacer.getLayoutParams();
+            lp.weight = showFileInfo ? 0.35f : 0.30f;
+            fullPlayerMidSpacer.setLayoutParams(lp);
+        }
+        if (fullQueueBtn != null && fullQueueBtn.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) fullQueueBtn.getLayoutParams();
+            lp.bottomMargin = showFileInfo ? dp(12) : dp(6);
+            fullQueueBtn.setLayoutParams(lp);
+        }
+        if (fullPlayerBottomSpacer != null) {
+            fullPlayerBottomSpacer.setVisibility(showFileInfo ? View.VISIBLE : View.GONE);
+        }
+        if (fileInfoContainer != null) {
+            fileInfoContainer.setVisibility(showFileInfo ? View.VISIBLE : View.GONE);
+        }
     }
 
     private LinearLayout.LayoutParams infoLabelParams() {
@@ -5634,6 +5702,7 @@ public class MusicPlayer extends Activity {
     }
 
     private void updateFileInfoPills(Song song) {
+        if (!showFileInfo || song == null || pillSize == null) return;
         pillSize.setText(formatSize(song.sizeBytes));
         if (song.metaLoaded) {
             pillCodec.setText(song.cachedCodec);

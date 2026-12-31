@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.3.2 - 2026-12-31 - 18:50: 3 mudanças (0 bugs corrigidos)
+
+- Informações do arquivo de música (`codec`, contêiner, bitrate e tamanho) ocultas por padrão no player
+- Marcador **Mostrar informações do arquivo** nas Configurações para habilitar ou ocultar os itens
+- Espaço liberado aproveitado automaticamente no player com capa de álbum maior e controles/barra de progresso posicionados mais abaixo
+
 ## 4.3.1 - 2026-12-31 - 12:11: 2 mudanças (0 bugs corrigidos)
 
 - Removido o segundo fundo (`#2D2A2E`) atrás da nota musical, mantendo apenas o fundo escuro (`#19181A`)

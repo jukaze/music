@@ -55,4 +55,4 @@ Ao abrir o app pela primeira vez, é exibida uma tela de boas-vindas apresentand
 
 - Modos de ordenação: **Título (A–Z)**, **Artista (A–Z)** e **Maior duração**.
 - Busca com preservação do cursor e tratamento seguro para metadados e durações inválidas.
-- Opção para exibir metadados técnicos do arquivo diretamente em Configurações.
+- Opção nas Configurações (**Mostrar informações do arquivo**, desabilitada por padrão) para exibir codec, contêiner, bitrate e tamanho no player; quando oculta, o espaço livre expande a capa do álbum e reposiciona os controles mais abaixo.
