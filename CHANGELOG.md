@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.1 - 2026-12-31 - 12:11: 2 mudanças (0 bugs corrigidos)
+
+- Removido o segundo fundo (`#2D2A2E`) atrás da nota musical, mantendo apenas o fundo escuro (`#19181A`)
+- Nova logo aplicada no app Android (ícone do launcher e barra lateral/menu), no favicon e na página de download
+
 ## 4.3.0 - 2026-12-31 - 10:42: 4 mudanças (1 bug corrigido)
 
 - Corrigido o encerramento do player ao reproduzir em segundo plano ou com a tela bloqueada

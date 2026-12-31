@@ -24,8 +24,8 @@ ADB               := $(ANDROID_HOME)/platform-tools/adb
 COMPILE_SDK       := 35
 MIN_SDK           := 26
 TARGET_SDK        := 35
-VERSION_CODE      := 40300
-VERSION_NAME      := 4.3.0
+VERSION_CODE      := 40301
+VERSION_NAME      := 4.3.1
 BUILD_TOOLS       := 35.0.0
 
 BUILD_TOOLS_DIR   := $(ANDROID_HOME)/build-tools/$(BUILD_TOOLS)
@@ -127,7 +127,6 @@ define write_res
 		'    android:viewportWidth="108"' \
 		'    android:viewportHeight="108">' \
 		'    <path android:fillColor="#19181A" android:pathData="M0,0h108v108h-108z" />' \
-		'    <path android:fillColor="#2D2A2E" android:pathData="M24,18h60a6,6 0 0 1 6,6v60a6,6 0 0 1 -6,6h-60a6,6 0 0 1 -6,-6v-60a6,6 0 0 1 6,-6z" />' \
 		'    <path android:fillColor="#FFD866" android:pathData="M46,34v29.2c-2.1,-1.1 -4.6,-1.7 -7.2,-1.4 -5.7,0.7 -10,5.6 -9.8,11.3 0.2,6.1 5.3,10.9 11.4,10.9 6.3,0 11.4,-5.1 11.4,-11.4v-24.4l21,-5.2v15.2c-2.1,-1.1 -4.6,-1.7 -7.2,-1.4 -5.7,0.7 -10,5.6 -9.8,11.3 0.2,6.1 5.3,10.9 11.4,10.9 6.3,0 11.4,-5.1 11.4,-11.4v-39.6z" />' \
 		'</vector>' \
 		> "$(1)/drawable/ic_launcher.xml"

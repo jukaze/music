@@ -160,7 +160,7 @@ public class MusicPlayer extends Activity {
     private static final String ACTION_UPDATE_FG = "com.tukain.musicplayer.ACTION_UPDATE_FG";
     private static final String ACTION_STOP_FG = "com.tukain.musicplayer.ACTION_STOP_FG";
 
-    private static final String APP_VERSION = "4.3.0";
+    private static final String APP_VERSION = "4.3.1";
     private static final int MAX_PLAYBACK_RETRIES = 3;
     private static final long RETRY_DELAY_MS = 350L;
     private static final int[] ACCENT_COLORS = {
@@ -2232,7 +2232,7 @@ public class MusicPlayer extends Activity {
             }
         } catch (Exception ignored) {
         }
-        return "# Changelog\n\n## 4.3.0 - 2026-12-31 - 10:42: 4 mudanças (1 bug corrigido)\n- Serviço em primeiro plano (mediaPlayback) para impedir que o sistema feche a reprodução em segundo plano ou com tela bloqueada\n- Controles de notificação e MediaSession continuam funcionando mesmo após fechar a interface\n- WakeLock estendido para reprodução contínua de faixas e playlists longas\n";
+        return "# Changelog\n\n## 4.3.1 - 2026-12-31 - 12:11: 2 mudanças (0 bugs corrigidos)\n- Removido o segundo fundo (#2D2A2E) atrás da nota musical, mantendo apenas o fundo escuro (#19181A)\n- Nova logo aplicada no app Android, no favicon e na página de download\n";
     }
 
     private void buildSettingsPane() {
@@ -2567,8 +2567,8 @@ public class MusicPlayer extends Activity {
         brandRow.setPadding(dp(18), dp(18), dp(16), dp(14));
 
         FrameLayout logoBox = new FrameLayout(this);
-        logoBox.setBackground(roundBg(theme.accent, 10, 0, 0));
-        IconView noteIcon = new IconView(this, IconView.TYPE_NOTE, theme.accentText);
+        logoBox.setBackground(roundBg(0xFF19181A, 10, 0, 0));
+        IconView noteIcon = new IconView(this, IconView.TYPE_NOTE, 0xFFFFD866);
         noteIcon.setPadding(dp(7), dp(7), dp(7), dp(7));
         logoBox.addView(noteIcon, new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER));
         brandRow.addView(logoBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
